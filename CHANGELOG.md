@@ -2,7 +2,7 @@
 
 All notable changes to qSketch are documented in this file.
 
-## Unreleased
+## 0.75.0 — 2026-12-04
 
 - `qsketch --tool <name> <file>` opens the file and picks that tool (by its
   name, such as `brush` or `"Clone Stamp"`), in a running window too. The
