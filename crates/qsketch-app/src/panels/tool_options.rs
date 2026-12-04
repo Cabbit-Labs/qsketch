@@ -10,307 +10,447 @@ use crate::ui::icons;
 use crate::ui::theme::{Palette, Section};
 use crate::ui::widgets::{chip, icon, icon_button, param, param_pct};
 
-/// Fixed height of the options bar (points), so it never resizes with its contents.
+/// Height of the options bar (points) with one row of controls. It never
+/// resizes with its contents: when the controls don't fit across the window
+/// they wrap onto further rows, and each adds exactly `ROW_PITCH`.
 pub const BAR_HEIGHT: f32 = 26.0;
+/// Height one more row of controls adds to the bar.
+pub const ROW_PITCH: f32 = 24.0;
+/// Rows the bar grows to at most; anything past them is clipped.
+pub const MAX_ROWS: usize = 4;
+/// Height of one row's controls; the rest of the pitch is the gap between rows.
+const ROW_HEIGHT: f32 = BAR_HEIGHT - 4.0;
+
+/// The bar's height for `rows` rows of controls.
+pub fn bar_height(rows: usize) -> f32 {
+    BAR_HEIGHT + rows.clamp(1, MAX_ROWS).saturating_sub(1) as f32 * ROW_PITCH
+}
 
 /// A color-coded group of controls belonging to `section`.
 fn group<R>(ui: &mut Ui, p: &Palette, section: Section, contents: impl FnOnce(&mut Ui) -> R) -> R {
     chip(ui, p.section(section), p.section_tint(section), contents)
 }
 
-pub fn ui(ui: &mut Ui, state: &mut AppState) {
+/// Draw the bar; returns how many rows its controls took, which sets the
+/// bar's height on the next frame (see `bar_height`).
+pub fn ui(ui: &mut Ui, state: &mut AppState) -> usize {
     let tool = state.tool;
-    // The bar can outgrow a narrow window; let it scroll sideways (wheel or
-    // drag) instead of clipping the trailing controls.
-    egui::ScrollArea::horizontal()
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show(ui, |ui| bar(ui, state, tool));
+    // Controls that don't fit across wrap onto another row whole: a label
+    // never breaks over two rows.
+    let r = ui.horizontal_wrapped(|ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, ROW_PITCH - ROW_HEIGHT);
+        ui.set_row_height(ROW_HEIGHT);
+        bar(ui, state, tool);
+    });
+    rows_for_height(r.response.rect.height())
+}
+
+/// Rows of controls in a wrapped bar `height` points tall. Counted to the
+/// nearest whole row, so a control a point or two taller or shorter than the
+/// rest never changes the count.
+fn rows_for_height(height: f32) -> usize {
+    (((height + ROW_PITCH - ROW_HEIGHT) / ROW_PITCH).round() as usize).clamp(1, MAX_ROWS)
 }
 
 fn bar(ui: &mut Ui, state: &mut AppState, tool: ToolKind) {
     let theme = state.settings.ui.palette();
-    ui.horizontal(|ui| {
-        ui.set_min_height(BAR_HEIGHT - 4.0);
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.add_space(2.0);
-        if state.floating.is_some() {
-            floating_options(ui, state);
-            return;
+    ui.spacing_mut().item_spacing.x = 6.0;
+    ui.add_space(2.0);
+    if state.floating.is_some() {
+        floating_options(ui, state);
+        return;
+    }
+    // Tool identity chip (blue): icon + name, and the tool's own knobs.
+    group(ui, &theme, Section::Tools, |ui| {
+        ui.label(icon(tool.icon(), 15.0));
+        ui.label(egui::RichText::new(tool.label()).strong());
+    });
+    match tool {
+        ToolKind::Brush
+        | ToolKind::Pencil
+        | ToolKind::Eraser
+        | ToolKind::Line
+        | ToolKind::Rect
+        | ToolKind::Ellipse
+        | ToolKind::Smudge
+        | ToolKind::Blur => brush_options(ui, state, tool),
+        ToolKind::Clone => {
+            brush_options(ui, state, tool);
+            group(ui, &theme, Section::Tools, |ui| {
+                let o = &mut state.tool_opts;
+                ui.checkbox(&mut o.clone_aligned, "Aligned")
+                    .on_hover_text("Keep the same offset from source to brush across strokes");
+                ui.checkbox(&mut o.clone_sample_merged, "Sample all layers")
+                    .on_hover_text("Copy from the whole picture, not just the active layer");
+                let text = match o.clone_source {
+                    Some((_, p)) => format!("Source {}, {}", p.x.round() as i32, p.y.round() as i32),
+                    None => "Alt+click to set the source".to_string(),
+                };
+                ui.label(egui::RichText::new(text).weak().small());
+            });
         }
-        // Tool identity chip (blue): icon + name, and the tool's own knobs.
-        group(ui, &theme, Section::Tools, |ui| {
-            ui.label(icon(tool.icon(), 15.0));
-            ui.label(egui::RichText::new(tool.label()).strong());
-        });
-        match tool {
-            ToolKind::Brush
-            | ToolKind::Pencil
-            | ToolKind::Eraser
-            | ToolKind::Line
-            | ToolKind::Rect
-            | ToolKind::Ellipse
-            | ToolKind::Smudge
-            | ToolKind::Blur => brush_options(ui, state, tool),
-            ToolKind::Clone => {
-                brush_options(ui, state, tool);
-                group(ui, &theme, Section::Tools, |ui| {
-                    let o = &mut state.tool_opts;
-                    ui.checkbox(&mut o.clone_aligned, "Aligned")
-                        .on_hover_text("Keep the same offset from source to brush across strokes");
-                    ui.checkbox(&mut o.clone_sample_merged, "Sample all layers")
-                        .on_hover_text("Copy from the whole picture, not just the active layer");
-                    let text = match o.clone_source {
-                        Some((_, p)) => format!("Source {}, {}", p.x.round() as i32, p.y.round() as i32),
-                        None => "Alt+click to set the source".to_string(),
-                    };
-                    ui.label(egui::RichText::new(text).weak().small());
-                });
-            }
-            ToolKind::SelectBrush => {
-                group(ui, &theme, Section::Tools, |ui| {
-                    let erase = state.tool_opts.select_brush_erase;
-                    if icon_button(ui, icons::SELECTION_PLUS, "Select: strokes add to the selection", 22.0, !erase)
-                        .clicked()
-                    {
-                        state.tool_opts.select_brush_erase = false;
-                    }
-                    if icon_button(
-                        ui,
-                        icons::SELECTION_SLASH,
-                        "Deselect: strokes take away from the selection (or hold Alt)",
-                        22.0,
-                        erase,
-                    )
+        ToolKind::SelectBrush => {
+            group(ui, &theme, Section::Tools, |ui| {
+                let erase = state.tool_opts.select_brush_erase;
+                if icon_button(ui, icons::SELECTION_PLUS, "Select: strokes add to the selection", 22.0, !erase)
                     .clicked()
-                    {
-                        state.tool_opts.select_brush_erase = true;
-                    }
-                });
-                brush_options(ui, state, tool);
-            }
-            ToolKind::Contour => {
-                group(ui, &theme, Section::Tools, |ui| {
-                    ui.checkbox(&mut state.tool_opts.contour_outline, "Outline with brush")
-                        .on_hover_text("Stroke the closed edge with the current brush after filling");
-                });
-                symmetry_group(ui, state);
-                hint(ui, "Drag a freehand shape; it closes and fills with the foreground color.");
-            }
-            ToolKind::Text => text_options(ui, state),
-            ToolKind::RectSelect | ToolKind::EllipseSelect | ToolKind::Lasso | ToolKind::PolyLasso => {
-                group(ui, &theme, Section::Tools, |ui| selection_ops(ui, state));
-                group(ui, &theme, Section::Tools, |ui| {
-                    param(ui, "Feather", &mut state.tool_opts.selection_feather, 0.0..=250.0, " px", false, 1)
-                        .on_hover_text("Soften the edge of new selections by this many pixels (0 = hard edge)");
-                });
-            }
-            ToolKind::MagicWand => {
-                group(ui, &theme, Section::Tools, |ui| selection_ops(ui, state));
-                group(ui, &theme, Section::Tools, |ui| {
-                    let mut tol = state.tool_opts.wand_tolerance as f32;
-                    if param(ui, "Tolerance", &mut tol, 0.0..=255.0, "", false, 0).changed() {
-                        state.tool_opts.wand_tolerance = tol as u8;
-                    }
-                    ui.checkbox(&mut state.tool_opts.wand_contiguous, "Contiguous");
-                    ui.checkbox(&mut state.tool_opts.wand_sample_merged, "All layers")
-                        .on_hover_text("Sample all layers");
-                    ui.checkbox(&mut state.tool_opts.wand_soft_edges, "Soft edges")
-                        .on_hover_text("Also select the soft, see-through rim around what you clicked, so moving or adjusting it doesn't leave a faint outline behind");
-                });
-            }
-            ToolKind::Fill => {
-                group(ui, &theme, Section::Tools, |ui| {
-                    let mut tol = state.tool_opts.fill_tolerance as f32;
-                    if param(ui, "Tolerance", &mut tol, 0.0..=255.0, "", false, 0).changed() {
-                        state.tool_opts.fill_tolerance = tol as u8;
-                    }
-                    ui.checkbox(&mut state.tool_opts.fill_contiguous, "Contiguous");
-                    ui.checkbox(&mut state.tool_opts.fill_sample_merged, "All layers")
-                        .on_hover_text("Sample all layers");
-                });
-                hint(ui, "Alt+click fills with the background color");
-            }
-            ToolKind::Gradient => {
-                group(ui, &theme, Section::Tools, |ui| {
-                    ui.selectable_value(&mut state.tool_opts.gradient_kind, GradientKind::Linear, "Linear");
-                    ui.selectable_value(&mut state.tool_opts.gradient_kind, GradientKind::Radial, "Radial");
-                });
-                hint(ui, "Drag to draw a foreground → background gradient. Shift snaps the angle.");
-            }
-            ToolKind::Shape => {
-                let doc_id = state.active_doc;
-                let shape = state.active().and_then(|d| {
-                    let l = d.doc.state().active_layer();
-                    l.props.shape.clone().filter(|_| l.is_shape())
-                });
-                match (doc_id, shape) {
-                    (Some(doc_id), Some(sh)) => {
-                        group(ui, &theme, Section::Tools, |ui| {
-                            let mut fill = sh.fill.is_some();
-                            if ui.checkbox(&mut fill, "Fill").changed() {
-                                let fg = state.fg;
-                                crate::tools::vector::edit_shape(state, doc_id, "Shape Fill", |s| {
-                                    s.fill = fill.then_some(fg);
-                                });
-                            }
-                            if let Some(c) = sh.fill {
-                                let mut c32 = egui::Color32::from_rgb(c.r, c.g, c.b);
-                                if egui::color_picker::color_edit_button_srgba(ui, &mut c32, egui::color_picker::Alpha::Opaque).changed() {
-                                    crate::tools::vector::edit_shape(state, doc_id, "Shape Fill", |s| {
-                                        s.fill = Some(qsketch_core::Rgba8::new(c32.r(), c32.g(), c32.b(), 255));
-                                    });
-                                }
-                            }
-                            let mut stroke = sh.stroke.is_some();
-                            if ui.checkbox(&mut stroke, "Outline").changed() {
-                                let bg = state.bg;
-                                crate::tools::vector::edit_shape(state, doc_id, "Shape Outline", |s| {
-                                    s.stroke = stroke.then_some(bg);
-                                });
-                            }
-                            if let Some(c) = sh.stroke {
-                                let mut c32 = egui::Color32::from_rgb(c.r, c.g, c.b);
-                                if egui::color_picker::color_edit_button_srgba(ui, &mut c32, egui::color_picker::Alpha::Opaque).changed() {
-                                    crate::tools::vector::edit_shape(state, doc_id, "Shape Outline", |s| {
-                                        s.stroke = Some(qsketch_core::Rgba8::new(c32.r(), c32.g(), c32.b(), 255));
-                                    });
-                                }
-                                let mut w = sh.stroke_width.max(1);
-                                let r = crate::ui::fields::number_as(ui, "88 px", egui::DragValue::new(&mut w).range(1..=64).suffix(" px"));
-                                if r.changed() && w != sh.stroke_width {
-                                    crate::tools::vector::edit_shape(state, doc_id, "Outline Width", |s| s.stroke_width = w);
-                                }
-                            }
-                            let mut closed = sh.closed;
-                            if ui.checkbox(&mut closed, "Closed").on_hover_text("Join the last point back to the first (and fill)").changed() {
-                                crate::tools::vector::edit_shape(state, doc_id, "Shape Closed", |s| s.closed = closed);
-                            }
-                            ui.label(egui::RichText::new(format!("{} points", sh.points.len())).weak());
-                            if ui.button("Rasterize").on_hover_text("Turn the shape into plain pixels (Layer › Rasterize Shape Layer)").clicked() {
-                                state.pending.push(crate::actions::Action::RasterizeShape);
-                            }
-                        });
-                        hint(ui, "Click to add a point (on an edge: splits it; Shift: after the selected point). Drag a point to move it, Alt+click or Delete removes it.");
-                    }
-                    _ => {
-                        group(ui, &theme, Section::Tools, |ui| {
-                            let o = &mut state.tool_opts;
-                            ui.checkbox(&mut o.shape_fill, "Fill").on_hover_text("Fill with the foreground color");
-                            ui.checkbox(&mut o.shape_stroke, "Outline").on_hover_text("Outline in the background color");
-                            if o.shape_stroke {
-                                crate::ui::fields::number_as(ui, "88 px", egui::DragValue::new(&mut o.shape_stroke_width).range(1..=64).suffix(" px"));
-                            }
-                            ui.checkbox(&mut o.shape_closed, "Closed");
-                        });
-                        hint(ui, "Click the canvas to start a new shape layer; keep clicking to add points. Shapes stay editable and draw crisp pixels.");
-                    }
+                {
+                    state.tool_opts.select_brush_erase = false;
                 }
-            }
-            ToolKind::Bone => bone_options(ui, state),
-            ToolKind::Tile => {
-                group(ui, &theme, Section::Tools, |ui| {
-                    ui.label(format!("Tile {}", state.tool_opts.tile_index));
-                    let o = &mut state.tool_opts;
-                    crate::ui::widgets::icon_toggle(ui, icons::FLIP_HORIZONTAL, icons::FLIP_HORIZONTAL, &mut o.tile_flip_h, "Stamp flipped horizontally", 22.0);
-                    crate::ui::widgets::icon_toggle(ui, icons::FLIP_VERTICAL, icons::FLIP_VERTICAL, &mut o.tile_flip_v, "Stamp flipped vertically", 22.0);
-                    if ui.button("Tileset…").on_hover_text("Pick tiles in the Tileset panel").clicked() {
-                        state.show_panel_requests.push(crate::workspace::PanelKind::Tileset);
-                    }
-                });
-                hint(ui, "Click or drag to stamp the tile into a tilemap layer. Alt or right-click clears cells; Ctrl+click picks a tile.");
-            }
-            ToolKind::Slice => {
-                let doc_id = state.active_doc;
-                let sel = state.active().and_then(|d| d.slice_sel.and_then(|i| d.doc.state().slices.get(i).cloned().map(|s| (i, s))));
-                match (doc_id, sel) {
-                    (Some(doc_id), Some((i, s))) => {
-                        group(ui, &theme, Section::Tools, |ui| {
-                            ui.label(format!("{}  {} × {} at ({}, {})", s.name, s.rect.w, s.rect.h, s.rect.x, s.rect.y));
-                            if ui.button("Properties…").on_hover_text("Name, bounds, 9-slice center, pivot, color").clicked() {
-                                crate::dialogs::open_slice_props(state, doc_id, i);
-                            }
-                            if ui.button(format!("{} Delete", icons::TRASH)).on_hover_text("Delete").clicked() {
-                                crate::tools::slice::delete_selected(state);
-                            }
-                        });
-                    }
-                    _ => hint(ui, "Drag to add a slice. Drag a slice to move it, its corners to resize; double-click for its properties."),
+                if icon_button(
+                    ui,
+                    icons::SELECTION_SLASH,
+                    "Deselect: strokes take away from the selection (or hold Alt)",
+                    22.0,
+                    erase,
+                )
+                .clicked()
+                {
+                    state.tool_opts.select_brush_erase = true;
                 }
-            }
-            ToolKind::Eyedropper => {
-                group(ui, &theme, Section::Tools, |ui| {
-                    let o = &mut state.tool_opts;
-                    let mut scope = if o.eyedropper_sample_merged { 2 } else if o.eyedropper_sample_below { 1 } else { 0 };
-                    ui.label("Sample");
-                    crate::ui::fields::combo_default(ui, "eyedropper_scope", ["Current layer", "Current & below", "All layers"][scope], |ui| {
-                            ui.selectable_value(&mut scope, 0, "Current layer");
-                            ui.selectable_value(&mut scope, 1, "Current & below")
-                                .on_hover_text("The layers up to the active one: picks the gray under index-painting adjustments");
-                            ui.selectable_value(&mut scope, 2, "All layers");
-                        });
-                    o.eyedropper_sample_merged = scope == 2;
-                    o.eyedropper_sample_below = scope == 1;
-                });
-                hint(ui, "Alt+click / right-click sets the background color");
-            }
-            ToolKind::Crop => {
-                if let Some(r) = state.tool_opts.crop_rect {
+            });
+            brush_options(ui, state, tool);
+        }
+        ToolKind::Contour => {
+            group(ui, &theme, Section::Tools, |ui| {
+                ui.checkbox(&mut state.tool_opts.contour_outline, "Outline with brush")
+                    .on_hover_text("Stroke the closed edge with the current brush after filling");
+            });
+            symmetry_group(ui, state);
+            hint(ui, "Drag a freehand shape; it closes and fills with the foreground color.");
+        }
+        ToolKind::Text => text_options(ui, state),
+        ToolKind::RectSelect | ToolKind::EllipseSelect | ToolKind::Lasso | ToolKind::PolyLasso => {
+            group(ui, &theme, Section::Tools, |ui| selection_ops(ui, state));
+            group(ui, &theme, Section::Tools, |ui| {
+                param(ui, "Feather", &mut state.tool_opts.selection_feather, 0.0..=250.0, " px", false, 1)
+                    .on_hover_text("Soften the edge of new selections by this many pixels (0 = hard edge)");
+            });
+        }
+        ToolKind::MagicWand => {
+            group(ui, &theme, Section::Tools, |ui| selection_ops(ui, state));
+            group(ui, &theme, Section::Tools, |ui| {
+                let mut tol = state.tool_opts.wand_tolerance as f32;
+                if param(ui, "Tolerance", &mut tol, 0.0..=255.0, "", false, 0).changed() {
+                    state.tool_opts.wand_tolerance = tol as u8;
+                }
+                ui.checkbox(&mut state.tool_opts.wand_contiguous, "Contiguous");
+                ui.checkbox(&mut state.tool_opts.wand_sample_merged, "All layers").on_hover_text("Sample all layers");
+                ui.checkbox(&mut state.tool_opts.wand_soft_edges, "Soft edges")
+                    .on_hover_text("Also select the soft, see-through rim around what you clicked, so moving or adjusting it doesn't leave a faint outline behind");
+            });
+        }
+        ToolKind::Fill => {
+            group(ui, &theme, Section::Tools, |ui| {
+                let mut tol = state.tool_opts.fill_tolerance as f32;
+                if param(ui, "Tolerance", &mut tol, 0.0..=255.0, "", false, 0).changed() {
+                    state.tool_opts.fill_tolerance = tol as u8;
+                }
+                ui.checkbox(&mut state.tool_opts.fill_contiguous, "Contiguous");
+                ui.checkbox(&mut state.tool_opts.fill_sample_merged, "All layers").on_hover_text("Sample all layers");
+            });
+            hint(ui, "Alt+click fills with the background color");
+        }
+        ToolKind::Gradient => {
+            group(ui, &theme, Section::Tools, |ui| {
+                ui.selectable_value(&mut state.tool_opts.gradient_kind, GradientKind::Linear, "Linear");
+                ui.selectable_value(&mut state.tool_opts.gradient_kind, GradientKind::Radial, "Radial");
+            });
+            gradient_colors(ui, state);
+            hint(
+                ui,
+                if state.tool_opts.gradient_custom {
+                    "Drag to draw the gradient. Right-click a color to remove it. Shift snaps the angle."
+                } else {
+                    "Drag to draw a foreground → background gradient. Shift snaps the angle."
+                },
+            );
+        }
+        ToolKind::Shape => {
+            let doc_id = state.active_doc;
+            let shape = state.active().and_then(|d| {
+                let l = d.doc.state().active_layer();
+                l.props.shape.clone().filter(|_| l.is_shape())
+            });
+            match (doc_id, shape) {
+                (Some(doc_id), Some(sh)) => {
                     group(ui, &theme, Section::Tools, |ui| {
-                        ui.label(format!("{} × {} px at ({}, {})", r.w, r.h, r.x, r.y));
-                        if ui.button(format!("{} Apply", icons::CHECK)).on_hover_text("Enter").clicked() {
-                            if let Some(id) = state.active_doc {
-                                crate::tools::commit_crop(state, id);
+                        let mut fill = sh.fill.is_some();
+                        if ui.checkbox(&mut fill, "Fill").changed() {
+                            let fg = state.fg;
+                            crate::tools::vector::edit_shape(state, doc_id, "Shape Fill", |s| {
+                                s.fill = fill.then_some(fg);
+                            });
+                        }
+                        if let Some(c) = sh.fill {
+                            let mut c32 = egui::Color32::from_rgb(c.r, c.g, c.b);
+                            if egui::color_picker::color_edit_button_srgba(
+                                ui,
+                                &mut c32,
+                                egui::color_picker::Alpha::Opaque,
+                            )
+                            .changed()
+                            {
+                                crate::tools::vector::edit_shape(state, doc_id, "Shape Fill", |s| {
+                                    s.fill = Some(qsketch_core::Rgba8::new(c32.r(), c32.g(), c32.b(), 255));
+                                });
                             }
                         }
-                        if ui.button(format!("{} Cancel", icons::X)).on_hover_text("Esc").clicked() {
-                            state.tool_opts.crop_rect = None;
+                        let mut stroke = sh.stroke.is_some();
+                        if ui.checkbox(&mut stroke, "Outline").changed() {
+                            let bg = state.bg;
+                            crate::tools::vector::edit_shape(state, doc_id, "Shape Outline", |s| {
+                                s.stroke = stroke.then_some(bg);
+                            });
+                        }
+                        if let Some(c) = sh.stroke {
+                            let mut c32 = egui::Color32::from_rgb(c.r, c.g, c.b);
+                            if egui::color_picker::color_edit_button_srgba(
+                                ui,
+                                &mut c32,
+                                egui::color_picker::Alpha::Opaque,
+                            )
+                            .changed()
+                            {
+                                crate::tools::vector::edit_shape(state, doc_id, "Shape Outline", |s| {
+                                    s.stroke = Some(qsketch_core::Rgba8::new(c32.r(), c32.g(), c32.b(), 255));
+                                });
+                            }
+                            let mut w = sh.stroke_width.max(1);
+                            let r = crate::ui::fields::number_as(
+                                ui,
+                                "88 px",
+                                egui::DragValue::new(&mut w).range(1..=64).suffix(" px"),
+                            );
+                            if r.changed() && w != sh.stroke_width {
+                                crate::tools::vector::edit_shape(state, doc_id, "Outline Width", |s| {
+                                    s.stroke_width = w
+                                });
+                            }
+                        }
+                        let mut closed = sh.closed;
+                        if ui
+                            .checkbox(&mut closed, "Closed")
+                            .on_hover_text("Join the last point back to the first (and fill)")
+                            .changed()
+                        {
+                            crate::tools::vector::edit_shape(state, doc_id, "Shape Closed", |s| s.closed = closed);
+                        }
+                        ui.label(egui::RichText::new(format!("{} points", sh.points.len())).weak());
+                        if ui
+                            .button("Rasterize")
+                            .on_hover_text("Turn the shape into plain pixels (Layer › Rasterize Shape Layer)")
+                            .clicked()
+                        {
+                            state.pending.push(crate::actions::Action::RasterizeShape);
                         }
                     });
-                } else {
-                    hint(ui, "Drag to define the crop area, then press Enter.");
+                    hint(ui, "Click to add a point (on an edge: splits it; Shift: after the selected point). Drag a point to move it, Alt+click or Delete removes it.");
+                }
+                _ => {
+                    group(ui, &theme, Section::Tools, |ui| {
+                        let o = &mut state.tool_opts;
+                        ui.checkbox(&mut o.shape_fill, "Fill").on_hover_text("Fill with the foreground color");
+                        ui.checkbox(&mut o.shape_stroke, "Outline").on_hover_text("Outline in the background color");
+                        if o.shape_stroke {
+                            crate::ui::fields::number_as(
+                                ui,
+                                "88 px",
+                                egui::DragValue::new(&mut o.shape_stroke_width).range(1..=64).suffix(" px"),
+                            );
+                        }
+                        ui.checkbox(&mut o.shape_closed, "Closed");
+                    });
+                    hint(ui, "Click the canvas to start a new shape layer; keep clicking to add points. Shapes stay editable and draw crisp pixels.");
                 }
             }
-            ToolKind::Move => hint(ui, "Drag to move the selection or layer. Shift constrains, arrow keys nudge."),
-            ToolKind::Zoom => {
-                group(ui, &theme, Section::View, |ui| {
-                    ui.checkbox(&mut state.tool_opts.zoom_scrub, "Scrubby zoom");
-                    if let Some(entry) = state.active_mut() {
-                        if ui.button("Fit").clicked() {
-                            let (w, h) = (entry.doc.width(), entry.doc.height());
-                            entry.view.fit(w, h);
+        }
+        ToolKind::Bone => bone_options(ui, state),
+        ToolKind::Tile => {
+            group(ui, &theme, Section::Tools, |ui| {
+                ui.label(format!("Tile {}", state.tool_opts.tile_index));
+                let o = &mut state.tool_opts;
+                crate::ui::widgets::icon_toggle(
+                    ui,
+                    icons::FLIP_HORIZONTAL,
+                    icons::FLIP_HORIZONTAL,
+                    &mut o.tile_flip_h,
+                    "Stamp flipped horizontally",
+                    22.0,
+                );
+                crate::ui::widgets::icon_toggle(
+                    ui,
+                    icons::FLIP_VERTICAL,
+                    icons::FLIP_VERTICAL,
+                    &mut o.tile_flip_v,
+                    "Stamp flipped vertically",
+                    22.0,
+                );
+                if ui.button("Tileset…").on_hover_text("Pick tiles in the Tileset panel").clicked() {
+                    state.show_panel_requests.push(crate::workspace::PanelKind::Tileset);
+                }
+            });
+            hint(ui, "Click or drag to stamp the tile into a tilemap layer. Alt or right-click clears cells; Ctrl+click picks a tile.");
+        }
+        ToolKind::Slice => {
+            let doc_id = state.active_doc;
+            let sel = state
+                .active()
+                .and_then(|d| d.slice_sel.and_then(|i| d.doc.state().slices.get(i).cloned().map(|s| (i, s))));
+            match (doc_id, sel) {
+                (Some(doc_id), Some((i, s))) => {
+                    group(ui, &theme, Section::Tools, |ui| {
+                        ui.label(format!("{}  {} × {} at ({}, {})", s.name, s.rect.w, s.rect.h, s.rect.x, s.rect.y));
+                        if ui.button("Properties…").on_hover_text("Name, bounds, 9-slice center, pivot, color").clicked() {
+                            crate::dialogs::open_slice_props(state, doc_id, i);
                         }
-                        if ui.button("100%").clicked() {
-                            entry.view.set_zoom(1.0, None);
+                        if ui.button(format!("{} Delete", icons::TRASH)).on_hover_text("Delete").clicked() {
+                            crate::tools::slice::delete_selected(state);
                         }
-                        ui.label(format!("{:.0}%", entry.view.zoom * 100.0));
+                    });
+                }
+                _ => hint(ui, "Drag to add a slice. Drag a slice to move it, its corners to resize; double-click for its properties."),
+            }
+        }
+        ToolKind::Eyedropper => {
+            group(ui, &theme, Section::Tools, |ui| {
+                let o = &mut state.tool_opts;
+                let mut scope = if o.eyedropper_sample_merged {
+                    2
+                } else if o.eyedropper_sample_below {
+                    1
+                } else {
+                    0
+                };
+                ui.label("Sample");
+                crate::ui::fields::combo_default(
+                    ui,
+                    "eyedropper_scope",
+                    ["Current layer", "Current & below", "All layers"][scope],
+                    |ui| {
+                        ui.selectable_value(&mut scope, 0, "Current layer");
+                        ui.selectable_value(&mut scope, 1, "Current & below").on_hover_text(
+                            "The layers up to the active one: picks the gray under index-painting adjustments",
+                        );
+                        ui.selectable_value(&mut scope, 2, "All layers");
+                    },
+                );
+                o.eyedropper_sample_merged = scope == 2;
+                o.eyedropper_sample_below = scope == 1;
+            });
+            hint(ui, "Alt+click / right-click sets the background color");
+        }
+        ToolKind::Crop => {
+            if let Some(r) = state.tool_opts.crop_rect {
+                group(ui, &theme, Section::Tools, |ui| {
+                    ui.label(format!("{} × {} px at ({}, {})", r.w, r.h, r.x, r.y));
+                    if ui.button(format!("{} Apply", icons::CHECK)).on_hover_text("Enter").clicked() {
+                        if let Some(id) = state.active_doc {
+                            crate::tools::commit_crop(state, id);
+                        }
+                    }
+                    if ui.button(format!("{} Cancel", icons::X)).on_hover_text("Esc").clicked() {
+                        state.tool_opts.crop_rect = None;
                     }
                 });
+            } else {
+                hint(ui, "Drag to define the crop area, then press Enter.");
             }
-            ToolKind::Hand => {
-                hint(ui, "Drag to pan. Hold Space with any tool to pan temporarily. Double-click fits the view.")
-            }
-            ToolKind::RotateView => {
-                group(ui, &theme, Section::View, |ui| {
-                    if let Some(entry) = state.active_mut() {
-                        let mut deg = entry.view.rotation_degrees();
-                        if crate::ui::fields::number_as(ui, "Angle -88888.888°", egui::DragValue::new(&mut deg).prefix("Angle ").suffix("°").speed(0.5)).changed() {
-                            entry.view.set_rotation(deg.to_radians());
-                        }
-                        if ui.button("Reset").clicked() {
-                            entry.view.reset_rotation();
-                        }
-                        let mut flip = entry.view.flip_h;
-                        if ui.checkbox(&mut flip, "Flip view").changed() {
-                            entry.view.flip_h = flip;
-                        }
+        }
+        ToolKind::Move => hint(ui, "Drag to move the selection or layer. Shift constrains, arrow keys nudge."),
+        ToolKind::Zoom => {
+            group(ui, &theme, Section::View, |ui| {
+                ui.checkbox(&mut state.tool_opts.zoom_scrub, "Scrubby zoom");
+                if let Some(entry) = state.active_mut() {
+                    if ui.button("Fit").clicked() {
+                        let (w, h) = (entry.doc.width(), entry.doc.height());
+                        entry.view.fit(w, h);
                     }
-                });
+                    if ui.button("100%").clicked() {
+                        entry.view.set_zoom(1.0, None);
+                    }
+                    ui.label(format!("{:.0}%", entry.view.zoom * 100.0));
+                }
+            });
+        }
+        ToolKind::Hand => {
+            hint(ui, "Drag to pan. Hold Space with any tool to pan temporarily. Double-click fits the view.")
+        }
+        ToolKind::RotateView => {
+            group(ui, &theme, Section::View, |ui| {
+                if let Some(entry) = state.active_mut() {
+                    let mut deg = entry.view.rotation_degrees();
+                    if crate::ui::fields::number_as(
+                        ui,
+                        "Angle -88888.888°",
+                        egui::DragValue::new(&mut deg).prefix("Angle ").suffix("°").speed(0.5),
+                    )
+                    .changed()
+                    {
+                        entry.view.set_rotation(deg.to_radians());
+                    }
+                    if ui.button("Reset").clicked() {
+                        entry.view.reset_rotation();
+                    }
+                    let mut flip = entry.view.flip_h;
+                    if ui.checkbox(&mut flip, "Flip view").changed() {
+                        entry.view.flip_h = flip;
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Dim helper text trailing the chips.
+/// The Gradient tool's colors: foreground → background, or up to
+/// `MAX_GRADIENT_STOPS` colors of its own.
+fn gradient_colors(ui: &mut Ui, state: &mut AppState) {
+    use qsketch_core::ops::MAX_GRADIENT_STOPS;
+    let theme = state.settings.ui.palette();
+    let (fg, bg) = (state.fg, state.bg);
+    let o = &mut state.tool_opts;
+    group(ui, &theme, Section::Color, |ui| {
+        ui.selectable_value(&mut o.gradient_custom, false, "FG → BG")
+            .on_hover_text("From the foreground color to the background color");
+        if ui
+            .selectable_value(&mut o.gradient_custom, true, "Custom")
+            .on_hover_text(format!("A gradient through up to {MAX_GRADIENT_STOPS} colors of your own"))
+            .clicked()
+            && o.gradient_colors.len() < 2
+        {
+            o.gradient_colors = vec![fg, bg];
+        }
+        if !o.gradient_custom {
+            return;
+        }
+        let mut remove = None;
+        for (i, c) in o.gradient_colors.iter_mut().enumerate() {
+            let mut c32 = egui::Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a);
+            let r = egui::color_picker::color_edit_button_srgba(ui, &mut c32, egui::color_picker::Alpha::OnlyBlend)
+                .on_hover_text("Click to change; right-click to remove");
+            if r.changed() {
+                let [r, g, b, a] = c32.to_srgba_unmultiplied();
+                *c = qsketch_core::Rgba8::new(r, g, b, a);
             }
+            if r.secondary_clicked() {
+                remove = Some(i);
+            }
+        }
+        if let Some(i) = remove.filter(|_| o.gradient_colors.len() > 2) {
+            o.gradient_colors.remove(i);
+        }
+        let room = o.gradient_colors.len() < MAX_GRADIENT_STOPS;
+        if room && icon_button(ui, icons::PLUS, "Add the foreground color at the end", 20.0, false).clicked() {
+            o.gradient_colors.push(fg);
+        }
+        if icon_button(ui, icons::ARROWS_LEFT_RIGHT, "Reverse the colors", 20.0, false).clicked() {
+            o.gradient_colors.reverse();
         }
     });
 }
 
-/// Dim helper text trailing the chips.
 fn hint(ui: &mut Ui, text: &str) {
     ui.label(egui::RichText::new(text).weak().small());
 }
@@ -964,4 +1104,23 @@ fn bone_options(ui: &mut Ui, state: &mut AppState) {
             "Drag to add a bone (Shift: grow from the selected bone's tip; Ctrl: new root). Drag a tip to turn or resize, a head to move. Controls are in the Rig panel below."
         },
     );
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    #[test]
+    fn rows_count_whole_rows_and_bar_grows_in_fixed_steps() {
+        for n in 1..=MAX_ROWS {
+            let exact = n as f32 * ROW_PITCH - (ROW_PITCH - ROW_HEIGHT);
+            for slop in [-4.0, -2.0, 0.0, 2.0, 4.0] {
+                assert_eq!(rows_for_height(exact + slop), n, "{n} rows, {slop:+} pt");
+            }
+        }
+        assert_eq!(rows_for_height(0.0), 1);
+        assert_eq!(rows_for_height(1000.0), MAX_ROWS);
+        assert_eq!(bar_height(1), BAR_HEIGHT);
+        assert_eq!(bar_height(3) - bar_height(2), ROW_PITCH);
+    }
 }

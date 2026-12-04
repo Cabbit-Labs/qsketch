@@ -104,6 +104,14 @@ impl ToolKind {
         ToolKind::RotateView,
     ];
 
+    /// The tool a command-line name means: its label or its variant name,
+    /// case and spaces ignored (`brush`, `rect-select`, "Clone Stamp").
+    pub fn from_name(name: &str) -> Option<ToolKind> {
+        let key = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+        let want = key(name);
+        Self::ALL.into_iter().find(|t| key(t.label()) == want || key(&format!("{t:?}")) == want)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             ToolKind::Move => "Move",
@@ -300,6 +308,11 @@ pub struct ToolOptions {
     pub fill_contiguous: bool,
     pub fill_sample_merged: bool,
     pub gradient_kind: GradientKind,
+    /// Gradient through `gradient_colors` instead of foreground → background.
+    pub gradient_custom: bool,
+    /// The custom gradient's colors, evenly spaced from the drag's start to
+    /// its end (2 to `ops::MAX_GRADIENT_STOPS`).
+    pub gradient_colors: Vec<qsketch_core::Rgba8>,
     pub shape_filled: bool,
     /// Outline width in pixels for the Rectangle / Ellipse tools.
     pub shape_thickness: u32,
@@ -356,6 +369,17 @@ fn default_liquify_strength() -> f32 {
     0.5
 }
 
+impl ToolOptions {
+    /// The colors a gradient drag paints, start to end.
+    pub fn gradient_stops(&self, fg: qsketch_core::Rgba8, bg: qsketch_core::Rgba8) -> Vec<qsketch_core::Rgba8> {
+        if self.gradient_custom && self.gradient_colors.len() >= 2 {
+            self.gradient_colors.iter().copied().take(qsketch_core::ops::MAX_GRADIENT_STOPS).collect()
+        } else {
+            vec![fg, bg]
+        }
+    }
+}
+
 impl Default for ToolOptions {
     fn default() -> Self {
         Self {
@@ -375,6 +399,8 @@ impl Default for ToolOptions {
             fill_contiguous: true,
             fill_sample_merged: false,
             gradient_kind: GradientKind::Linear,
+            gradient_custom: false,
+            gradient_colors: Vec::new(),
             shape_filled: false,
             shape_thickness: 1,
             eyedropper_sample_merged: true,
@@ -839,6 +865,9 @@ pub fn draw_overlay(state: &AppState, doc_id: DocId, painter: &egui::Painter) {
                     _ => {
                         let r = rect_from_drag(*start, *cur, mods.shift);
                         let (outer, hole) = paint::shape_spans_for(state, tool, r);
+                        // In the color they will get, then outlined.
+                        let fg = crate::ui::widgets::rgba_to_color32(state.fg);
+                        crate::canvas::fill_spans(painter, view, &outer, &hole, fg);
                         for spans in [&outer, &hole] {
                             for seg in qsketch_core::shape::spans_outline(spans) {
                                 let (a, b) = (to_s(seg[0]), to_s(seg[1]));
@@ -879,8 +908,16 @@ pub fn draw_overlay(state: &AppState, doc_id: DocId, painter: &egui::Painter) {
             Some(ToolSession::GradientDrag { start, cur }) => {
                 painter.line_segment([to_s(*start), to_s(*cur)], shadow);
                 painter.line_segment([to_s(*start), to_s(*cur)], stroke);
-                painter.circle_filled(to_s(*start), 4.0, accent);
-                painter.circle_filled(to_s(*cur), 4.0, accent);
+                // A dot in each stop's color where that stop lands.
+                let stops = state.tool_opts.gradient_stops(state.fg, state.bg);
+                let (a, b) = (to_s(*start), to_s(*cur));
+                let n = stops.len().max(2) - 1;
+                for (i, c) in stops.iter().enumerate() {
+                    let p = a + (b - a) * (i as f32 / n as f32);
+                    painter.circle_filled(p, 5.0, shadow.color);
+                    painter.circle_filled(p, 4.0, egui::Color32::from_rgb(c.r, c.g, c.b));
+                    painter.circle_stroke(p, 4.0, egui::Stroke::new(1.0, accent));
+                }
             }
             _ => {}
         }

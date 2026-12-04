@@ -710,8 +710,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState, doc_id: DocId) {
                 .with_clip_rect(rect),
             None => painter.clone(),
         };
-        draw_brush_cursor(&cursor_painter, state, doc_id, cursor_pos, cursor_tool);
-        draw_pixel_cursor(&cursor_painter, state, doc_id, cursor_pos, cursor_tool);
+        let footprint = draw_brush_cursor(&cursor_painter, state, doc_id, cursor_pos, cursor_tool)
+            | draw_shape_cursor(&cursor_painter, state, doc_id, cursor_pos, cursor_tool);
+        draw_pixel_cursor(&cursor_painter, state, doc_id, cursor_pos, cursor_tool, footprint);
         if state.brush_popup.is_none() && mods.shift {
             draw_shift_line_preview(&painter, state, doc_id, hover_pos, tool);
         }
@@ -975,6 +976,120 @@ pub(crate) fn draw_pixel_preview(
     true
 }
 
+/// Add one pixel-row run (`x0..x1` on row `y`, document space) to `mesh` as a
+/// quad in `color`; the view may be rotated, so the corners go through it.
+fn add_run(mesh: &mut egui::Mesh, view: &view::CanvasView, y: i32, x0: i32, x1: i32, color: Color32) {
+    let (l, r, t, b) = (x0 as f32, x1 as f32, y as f32, y as f32 + 1.0);
+    let i = mesh.vertices.len() as u32;
+    for (x, y) in [(l, t), (r, t), (r, b), (l, b)] {
+        mesh.colored_vertex(view.doc_to_screen(Pt::new(x, y)), color);
+    }
+    mesh.add_triangle(i, i + 1, i + 2);
+    mesh.add_triangle(i, i + 2, i + 3);
+}
+
+/// Paint the pixels one dab would mark in `color`, each as strongly as the
+/// dab would lay it down, so a soft tip shows its fade. Returns whether
+/// anything was drawn.
+pub(crate) fn draw_dab_preview(
+    painter: &egui::Painter,
+    view: &view::CanvasView,
+    cov: &qsketch_core::brush::DabCoverage,
+    color: Color32,
+) -> bool {
+    let w = cov.rect.w.max(1) as usize;
+    // Neighbors of (nearly) the same strength share one quad; a big soft tip
+    // is shaded in coarser steps so it stays a few thousand quads.
+    let levels = if cov.alpha.len() > 16_384 { 24.0 } else { 255.0 };
+    let level = |a: f32| (a.clamp(0.0, 1.0) * levels).round() as u32;
+    let mut mesh = egui::Mesh::default();
+    for (row, alphas) in cov.alpha.chunks(w).enumerate() {
+        let y = cov.rect.y + row as i32;
+        let mut x = 0;
+        while x < alphas.len() {
+            let q = level(alphas[x]);
+            let mut end = x + 1;
+            while end < alphas.len() && level(alphas[end]) == q {
+                end += 1;
+            }
+            if q > 0 {
+                let c = color.gamma_multiply(q as f32 / levels);
+                add_run(&mut mesh, view, y, cov.rect.x + x as i32, cov.rect.x + end as i32, c);
+            }
+            x = end;
+        }
+    }
+    let drawn = !mesh.is_empty();
+    if drawn {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+    drawn
+}
+
+/// Fill the pixels of `outer` that are not in `hole` (a ring-shaped outline
+/// shape) in `color`.
+pub(crate) fn fill_spans(
+    painter: &egui::Painter,
+    view: &view::CanvasView,
+    outer: &qsketch_core::shape::Spans,
+    hole: &qsketch_core::shape::Spans,
+    color: Color32,
+) {
+    let mut mesh = egui::Mesh::default();
+    for (i, &(a, b)) in outer.rows.iter().enumerate() {
+        if b <= a {
+            continue;
+        }
+        let y = outer.y0 + i as i32;
+        let cut = usize::try_from(y - hole.y0).ok().and_then(|k| hole.rows.get(k)).copied().filter(|(c, d)| d > c);
+        match cut {
+            Some((c, d)) => {
+                if c > a {
+                    add_run(&mut mesh, view, y, a, c.min(b), color);
+                }
+                if d < b {
+                    add_run(&mut mesh, view, y, d.max(a), b, color);
+                }
+            }
+            None => add_run(&mut mesh, view, y, a, b, color),
+        }
+    }
+    if !mesh.is_empty() {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+/// Rectangle and Ellipse paint hard pixels in the foreground color; before a
+/// drag starts, show the corner block a drag from here begins with (one
+/// outline thickness square), in that color. Returns whether it drew.
+fn draw_shape_cursor(
+    painter: &egui::Painter,
+    state: &AppState,
+    doc_id: DocId,
+    hover: Option<Pos2>,
+    tool: ToolKind,
+) -> bool {
+    let Some(pos) = hover else { return false };
+    if !matches!(tool, ToolKind::Rect | ToolKind::Ellipse)
+        || state.session.is_some()
+        || state.settings.canvas.brush_cursor == BrushCursor::Hidden
+        || state.floating.as_ref().is_some_and(|f| f.doc == doc_id)
+    {
+        return false;
+    }
+    let Some(entry) = state.doc(doc_id) else { return false };
+    let at = entry.view.screen_to_doc(pos);
+    let (x, y) = (at.x.floor() as i32, at.y.floor() as i32);
+    if x < 0 || y < 0 || x >= entry.doc.width() as i32 || y >= entry.doc.height() as i32 {
+        return false;
+    }
+    let t = state.tool_opts.shape_thickness.max(1) as i32;
+    let block = qsketch_core::shape::Spans { y0: y, rows: vec![(x, x + t); t as usize] };
+    let empty = qsketch_core::shape::Spans { y0: y, rows: Vec::new() };
+    fill_spans(painter, &entry.view, &block, &empty, crate::ui::widgets::rgba_to_color32(state.fg));
+    draw_pixel_preview(painter, &entry.view, &block, None)
+}
+
 /// Aseprite-style Shift preview: with Shift held, a stroke tool shows the
 /// straight line a click would draw from the end of the previous stroke to the
 /// pointer, so it can be judged before it is committed. The pencil (and its
@@ -1025,8 +1140,20 @@ fn draw_shift_line_preview(
 /// Outline the document pixel under the pointer: the one a click would act
 /// on, whichever tool is active. The pencil and eraser already outline their
 /// whole footprint, and the view tools, Move and Crop have no pixel to name.
-fn draw_pixel_cursor(painter: &egui::Painter, state: &AppState, doc_id: DocId, hover: Option<Pos2>, tool: ToolKind) {
+fn draw_pixel_cursor(
+    painter: &egui::Painter,
+    state: &AppState,
+    doc_id: DocId,
+    hover: Option<Pos2>,
+    tool: ToolKind,
+    footprint_shown: bool,
+) {
     let Some(pos) = hover else { return };
+    // The whole mark is already on show; a box around one of its pixels
+    // would only clutter it.
+    if footprint_shown {
+        return;
+    }
     if !state.settings.canvas.pixel_cursor
         || state.floating.as_ref().is_some_and(|f| f.doc == doc_id)
         || state.text_edit.is_some()
@@ -1058,34 +1185,49 @@ fn draw_pixel_cursor(painter: &egui::Painter, state: &AppState, doc_id: DocId, h
     painter.add(egui::Shape::closed_line(corners, Stroke::new(1.0, Color32::from_white_alpha(230))));
 }
 
-fn draw_brush_cursor(painter: &egui::Painter, state: &AppState, doc_id: DocId, hover: Option<Pos2>, tool: ToolKind) {
-    let Some(pos) = hover else { return };
+/// The brush cursor: the tip's outline, and for the tools that lay down the
+/// foreground color the mark itself, painted in that color before the press.
+/// Returns whether it showed the mark's pixels (the footprint).
+fn draw_brush_cursor(
+    painter: &egui::Painter,
+    state: &AppState,
+    doc_id: DocId,
+    hover: Option<Pos2>,
+    tool: ToolKind,
+) -> bool {
+    let Some(pos) = hover else { return false };
     if !tool.uses_brush() {
-        return;
+        return false;
     }
-    let Some(brush) = state.brush_for_tool(tool) else { return };
-    let Some(entry) = state.doc(doc_id) else { return };
+    let Some(brush) = state.brush_for_tool(tool) else { return false };
+    let Some(entry) = state.doc(doc_id) else { return false };
     let mode = state.settings.canvas.brush_cursor;
     if mode == BrushCursor::Hidden {
-        return;
+        return false;
     }
+    let mut footprint = false;
     let r = brush.size / 2.0 * entry.view.zoom;
     let mut outline = matches!(mode, BrushCursor::Outline | BrushCursor::Both);
     let mut cross = matches!(mode, BrushCursor::Crosshair | BrushCursor::Both) || r < 3.0;
     // A pencil press lands on whole pixels, so show those instead of a ring
     // that runs between them. The eraser does the same: it is a pencil that
     // takes ink away, and it has to line up with the one that put it there.
-    if outline && matches!(tool, ToolKind::Pencil | ToolKind::Eraser) && brush.size <= PIXEL_PREVIEW_MAX_SIZE {
+    // Tools that paint the foreground color show their ink, each pixel as
+    // strong as the dab lays it; the eraser has nothing to show but the
+    // hole, so it keeps to the outline. Only while no stroke is under way
+    // (and nothing floats over the canvas): the canvas shows the real ink then.
+    let paints_fg = matches!(tool, ToolKind::Pencil | ToolKind::Brush | ToolKind::Line);
+    let idle = state.session.is_none() && !state.floating.as_ref().is_some_and(|f| f.doc == doc_id);
+    if outline && (paints_fg || tool == ToolKind::Eraser) && idle && brush.size <= PIXEL_PREVIEW_MAX_SIZE {
         let at = entry.view.screen_to_doc(pos);
         if let Some(spans) = brush.dab_spans(at, 1.0) {
-            // The pencil shows its ink; the eraser has nothing to show but
-            // the hole, so it keeps to the outline.
-            let fill = (tool == ToolKind::Pencil).then(|| {
-                let c = crate::ui::widgets::rgba_to_color32(state.fg);
-                let a = (brush.opacity * brush.flow).clamp(0.0, 1.0);
-                c.gamma_multiply(a)
-            });
-            if draw_pixel_preview(painter, &entry.view, &spans, fill) {
+            if paints_fg {
+                if let Some(cov) = brush.dab_coverage(at, 1.0) {
+                    draw_dab_preview(painter, &entry.view, &cov, crate::ui::widgets::rgba_to_color32(state.fg));
+                }
+            }
+            if draw_pixel_preview(painter, &entry.view, &spans, None) {
+                footprint = true;
                 outline = false;
                 // The outlined pixels are the cursor; a crosshair over a
                 // one-pixel box would only hide it.
@@ -1155,6 +1297,7 @@ fn draw_brush_cursor(painter: &egui::Painter, state: &AppState, doc_id: DocId, h
             painter.line_segment([pos + a, pos + b], Stroke::new(1.0, Color32::WHITE));
         }
     }
+    footprint
 }
 
 /// Photoshop/SAI-style auto-scroll: while a selection, shape or move drag is

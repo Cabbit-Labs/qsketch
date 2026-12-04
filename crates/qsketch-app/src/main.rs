@@ -112,12 +112,25 @@ fn main() -> eframe::Result<()> {
         };
         std::process::exit(code);
     }
-    let files: Vec<std::path::PathBuf> = args.into_iter().map(std::path::PathBuf::from).collect();
+    // `--tool <name>` (or `--tool=<name>`) picks a tool once the files are
+    // open: the Print key's script opens a capture with the Brush ready.
+    let mut launch = single_instance::Launch::default();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        let s = a.to_string_lossy();
+        if s == "--tool" {
+            launch.tool = it.next().map(|t| t.to_string_lossy().into_owned());
+        } else if let Some(t) = s.strip_prefix("--tool=") {
+            launch.tool = Some(t.to_string());
+        } else {
+            launch.files.push(std::path::PathBuf::from(a));
+        }
+    }
     // Hand the files to an already-running qsketch (they open as new tabs)
     // instead of starting a second window.
     let (wake_tx, wake_rx) = std::sync::mpsc::channel::<egui::Context>();
     let wake = std::sync::Mutex::new(None::<egui::Context>);
-    let primary = match single_instance::acquire(&files, move || {
+    let primary = match single_instance::acquire(&launch, move || {
         let mut g = wake.lock().unwrap_or_else(|e| e.into_inner());
         if g.is_none() {
             *g = wake_rx.try_recv().ok();
@@ -127,7 +140,7 @@ fn main() -> eframe::Result<()> {
         }
     }) {
         single_instance::Outcome::Forwarded => {
-            log::info!("forwarded {} file(s) to the running qsketch instance", files.len());
+            log::info!("forwarded {} file(s) to the running qsketch instance", launch.files.len());
             return Ok(());
         }
         single_instance::Outcome::Primary(p) => p,
@@ -138,7 +151,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             let _ = wake_tx.send(cc.egui_ctx.clone());
             trace.note("window created; first frame next");
-            Ok(Box::new(app::QSketchApp::new(cc, files, primary, trace)))
+            Ok(Box::new(app::QSketchApp::new(cc, launch, primary, trace)))
         }),
     )
 }

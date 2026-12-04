@@ -2,6 +2,27 @@
 
 All notable changes to qSketch are documented in this file.
 
+## Unreleased
+
+- `qsketch --tool <name> <file>` opens the file and picks that tool (by its
+  name, such as `brush` or `"Clone Stamp"`), in a running window too. The
+  Print key's area capture uses it to open the capture with the Brush ready.
+- Double-clicking the empty part of a document tab bar opens File > New.
+- The blank picture qSketch starts with takes the size of an image on the
+  clipboard, as File > New already did.
+- The tool options bar keeps one height whatever it shows: a paste's fields
+  no longer leave it taller after the paste is done. When its controls don't
+  fit across the window they wrap onto another row, and each row adds the
+  same fixed height.
+- Gradient: a Custom mode beside foreground → background, with up to 8 colors
+  of your own, evenly spaced (+ adds one, right-click removes one, ⇄ reverses
+  them). The drag line shows a dot in each color where it will land.
+- The cursor shows the mark before it is made. Brush, Pencil and Line paint
+  the pixels a press would mark in the foreground color, each as strongly as
+  the tip lays it down (a soft tip shows its fade); Rectangle and Ellipse show
+  the block a drag starts with, and fill the shape in the foreground color
+  while it is dragged instead of outlining it.
+
 ## 0.74.0 — 2026-11-18
 
 - Inputs keep their size. A number, a dropdown, a slider's value or a text

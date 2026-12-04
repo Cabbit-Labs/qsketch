@@ -408,6 +408,9 @@ pub enum GradientKind {
     Radial,
 }
 
+/// Most colors a gradient takes (the Gradient tool's stops).
+pub const MAX_GRADIENT_STOPS: usize = 8;
+
 /// Fill the selection (or whole layer) with a two-color gradient.
 pub fn gradient_fill(
     doc: &mut DocState,
@@ -416,6 +419,36 @@ pub fn gradient_fill(
     to: Pt,
     start: Rgba8,
     end: Rgba8,
+    kind: GradientKind,
+) -> IRect {
+    gradient_fill_stops(doc, layer_idx, from, to, &[start, end], kind)
+}
+
+/// The color `t` (0..=1) of the way along evenly spaced `stops`, blended in
+/// straight alpha. No stops is transparent; one is a flat color.
+pub fn gradient_color(stops: &[Rgba8], t: f32) -> [f32; 4] {
+    match stops {
+        [] => [0.0; 4],
+        [c] => c.to_f32(),
+        _ => {
+            let span = (stops.len() - 1) as f32;
+            let x = t.clamp(0.0, 1.0) * span;
+            let i = (x.floor() as usize).min(stops.len() - 2);
+            let f = x - i as f32;
+            let (a, b) = (stops[i].to_f32(), stops[i + 1].to_f32());
+            std::array::from_fn(|k| a[k] + (b[k] - a[k]) * f)
+        }
+    }
+}
+
+/// Fill the selection (or whole layer) with a gradient through `stops`
+/// (evenly spaced, first at `from`, last at `to`).
+pub fn gradient_fill_stops(
+    doc: &mut DocState,
+    layer_idx: usize,
+    from: Pt,
+    to: Pt,
+    stops: &[Rgba8],
     kind: GradientKind,
 ) -> IRect {
     let sel = doc.selection.clone();
@@ -428,8 +461,6 @@ pub fn gradient_fill(
         return IRect::EMPTY;
     }
     let alpha_lock = layer.props.alpha_locked;
-    let sf = start.to_f32();
-    let ef = end.to_f32();
     let dx = to.x - from.x;
     let dy = to.y - from.y;
     let len2 = (dx * dx + dy * dy).max(1e-6);
@@ -446,12 +477,8 @@ pub fn gradient_fill(
                 GradientKind::Radial => ((px * px + py * py) / len2).sqrt(),
             }
             .clamp(0.0, 1.0);
-            let c = [
-                sf[0] + (ef[0] - sf[0]) * t,
-                sf[1] + (ef[1] - sf[1]) * t,
-                sf[2] + (ef[2] - sf[2]) * t,
-                (sf[3] + (ef[3] - sf[3]) * t) * cov,
-            ];
+            let mut c = gradient_color(stops, t);
+            c[3] *= cov;
             let o = layer.raster.get_pixel(x, y);
             let of = o.to_f32();
             let n = if alpha_lock {
@@ -773,6 +800,25 @@ mod tests {
             GradientKind::Linear,
         );
         assert!(d.layers[0].raster.get_pixel(9, 0).r > d.layers[0].raster.get_pixel(0, 0).r);
+    }
+
+    #[test]
+    fn gradient_passes_through_every_stop() {
+        let stops = [Rgba8::BLACK, Rgba8::WHITE, Rgba8::new(255, 0, 0, 255)];
+        assert_eq!(gradient_color(&stops, 0.0), Rgba8::BLACK.to_f32());
+        assert_eq!(gradient_color(&stops, 0.5), Rgba8::WHITE.to_f32());
+        assert_eq!(gradient_color(&stops, 1.0), Rgba8::new(255, 0, 0, 255).to_f32());
+        let quarter = gradient_color(&stops, 0.25);
+        assert!((quarter[0] - 0.5).abs() < 1e-5 && (quarter[2] - 0.5).abs() < 1e-5);
+        assert_eq!(gradient_color(&[Rgba8::WHITE], 0.7), Rgba8::WHITE.to_f32());
+        assert_eq!(gradient_color(&[], 0.7), [0.0; 4]);
+
+        let mut d = DocState::new(9, 1, None);
+        gradient_fill_stops(&mut d, 0, Pt::new(0.0, 0.0), Pt::new(9.0, 0.0), &stops, GradientKind::Linear);
+        let mid = d.layers[0].raster.get_pixel(4, 0);
+        assert_eq!((mid.r, mid.g, mid.b), (255, 255, 255));
+        let last = d.layers[0].raster.get_pixel(8, 0);
+        assert!(last.r > 200 && last.g < 60, "{last:?}");
     }
 
     #[test]

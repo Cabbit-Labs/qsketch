@@ -511,6 +511,29 @@ impl BrushSettings {
     }
 
     pub fn dab_spans(&self, center: Pt, pressure: f32) -> Option<Spans> {
+        let cov = self.dab_coverage(center, pressure)?;
+        let w = cov.rect.w as usize;
+        let rows = cov
+            .alpha
+            .chunks(w.max(1))
+            .map(|row| {
+                // A dab is convex, so each row is one run.
+                let marked = |a: &f32| *a >= DAB_MIN_ALPHA;
+                match (row.iter().position(marked), row.iter().rposition(marked)) {
+                    (Some(a), Some(b)) => (cov.rect.x + a as i32, cov.rect.x + b as i32 + 1),
+                    _ => (0, 0),
+                }
+            })
+            .collect();
+        Some(Spans { y0: cov.rect.y, rows })
+    }
+
+    /// How much ink one dab at `center` lays on each pixel: coverage ×
+    /// flow × opacity, straight alpha in `0..=1`, row-major over `rect`. The
+    /// same falloff `StrokeEngine::dab` rasterizes with, so a cursor can show
+    /// the mark (soft rim included) before it is made. `None` in the cases
+    /// [`Self::dab_spans`] declines.
+    pub fn dab_coverage(&self, center: Pt, pressure: f32) -> Option<DabCoverage> {
         let jittered = self.scattering
             || (self.shape_dynamics
                 && (self.size_jitter > 0.0
@@ -522,11 +545,7 @@ impl BrushSettings {
         }
         let r = self.dab_radius(pressure);
         let center = if self.antialias { center } else { pixel_snap(center, r) };
-        // What one dab lays down: coverage × opacity. A pixel counts as marked
-        // once that survives rounding to 8-bit alpha — the rim of a soft tip
-        // fades below it well before the falloff reaches zero.
         let alpha = (if self.pressure_opacity { self.flow * pressure } else { self.flow }) * self.opacity;
-        const MIN_ALPHA: f32 = 0.5 / 255.0;
         // Same bounds the rasterizer walks: rotating an r × r·roundness
         // ellipse keeps it inside r, and the anti-aliased rim adds a pixel.
         let bounds =
@@ -539,26 +558,18 @@ impl BrushSettings {
         let fx = if self.flip_x { -1.0 } else { 1.0 };
         let fy = if self.flip_y { -1.0 } else { 1.0 };
         let inv_round = 1.0 / self.roundness.clamp(0.01, 1.0);
-        let mut rows = Vec::with_capacity(bounds.h as usize);
+        let mut out = Vec::with_capacity((bounds.w * bounds.h) as usize);
         for y in bounds.y..bounds.bottom() {
             let py = y as f32 + 0.5 - center.y;
-            let (mut a, mut b) = (0, 0);
             for x in bounds.x..bounds.right() {
                 let px = x as f32 + 0.5 - center.x;
                 let lx = (px * cos + py * sin) * fx;
                 let ly = (-px * sin + py * cos) * inv_round * fy;
                 let fall = falloff((lx * lx + ly * ly).sqrt(), r, self.hardness, self.antialias, self.edge_feather);
-                if fall * alpha >= MIN_ALPHA {
-                    // A dab is convex, so each row is one run.
-                    if b <= a {
-                        a = x;
-                    }
-                    b = x + 1;
-                }
+                out.push(fall * alpha);
             }
-            rows.push((a, b));
         }
-        Some(Spans { y0: bounds.y, rows })
+        Some(DabCoverage { rect: bounds, alpha: out })
     }
 
     /// Whether any randomized feature is active (the preview needs a stable seed).
@@ -570,6 +581,19 @@ impl BrushSettings {
                 && (self.fg_bg_jitter > 0.0 || self.hue_jitter > 0.0 || self.sat_jitter > 0.0 || self.bri_jitter > 0.0))
             || self.noise
     }
+}
+
+/// A pixel counts as marked by a dab once its ink survives rounding to 8-bit
+/// alpha: the rim of a soft tip fades below it well before the falloff
+/// reaches zero.
+pub const DAB_MIN_ALPHA: f32 = 0.5 / 255.0;
+
+/// What one dab lays down, per pixel (see [`BrushSettings::dab_coverage`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DabCoverage {
+    pub rect: IRect,
+    /// Row-major over `rect`, `0..=1`.
+    pub alpha: Vec<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1899,6 +1923,26 @@ mod tests {
                     let painted = raster.get_pixel(x, y).a > 0;
                     assert_eq!(previewed, painted, "size {size}: pixel ({x},{y})");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn dab_coverage_fades_a_soft_tip_and_matches_the_spans() {
+        let mut s = BrushSettings { size: 9.0, hardness: 0.2, antialias: true, ..BrushSettings::default() };
+        s.opacity = 1.0;
+        s.flow = 1.0;
+        let at = Pt::new(20.0, 20.0);
+        let cov = s.dab_coverage(at, 1.0).unwrap();
+        let get = |x: i32, y: i32| cov.alpha[((y - cov.rect.y) * cov.rect.w + (x - cov.rect.x)) as usize];
+        assert!(get(19, 19) > get(16, 19), "the middle is denser than the rim");
+        assert!(get(19, 19) > 0.5);
+        let spans = s.dab_spans(at, 1.0).unwrap();
+        assert_eq!(spans.y0, cov.rect.y);
+        for (i, &(a, b)) in spans.rows.iter().enumerate() {
+            let y = cov.rect.y + i as i32;
+            for x in cov.rect.x..cov.rect.right() {
+                assert_eq!(x >= a && x < b, get(x, y) >= DAB_MIN_ALPHA, "({x}, {y})");
             }
         }
     }

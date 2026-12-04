@@ -537,7 +537,8 @@ impl Workspace {
     pub fn show(&mut self, ui: &mut Ui, state: &mut AppState) {
         self.pin_tools_width();
         let style = crate::ui::theme::dock_style(ui.ctx(), &state.settings.ui.palette());
-        let mut viewer = Viewer { state };
+        let tab_bar_height = style.tab_bar.height;
+        let mut viewer = Viewer { state, tab_rects: Vec::new() };
         DockArea::new(&mut self.dock)
             .id(egui::Id::new("qsketch_dock"))
             .style(style)
@@ -548,6 +549,8 @@ impl Workspace {
             .draggable_tabs(true)
             .show_tab_name_on_hover(false)
             .show_inside(ui, &mut viewer);
+        let tab_rects = std::mem::take(&mut viewer.tab_rects);
+        self.new_doc_on_tab_bar_double_click(ui.ctx(), state, tab_bar_height, &tab_rects);
         // A canvas that was pressed or drawn on wins over the dock's own
         // notion of focus (which only follows clicks on tabs and plain
         // clicks in a leaf, never a drag): move the focus to that
@@ -567,6 +570,37 @@ impl Workspace {
             }
         }
         self.snap_windows(ui.ctx(), state);
+    }
+
+    /// A double-click on the empty part of a document strip's tab bar (past
+    /// the last tab) opens File > New, as in browsers and Photoshop.
+    fn new_doc_on_tab_bar_double_click(
+        &self,
+        ctx: &egui::Context,
+        state: &mut AppState,
+        tab_bar_height: f32,
+        tab_rects: &[egui::Rect],
+    ) {
+        let Some(pos) = ctx.input(|i| {
+            i.pointer.button_double_clicked(egui::PointerButton::Primary).then(|| i.pointer.interact_pos()).flatten()
+        }) else {
+            return;
+        };
+        if tab_rects.iter().any(|r| r.contains(pos)) {
+            return;
+        }
+        // A menu or popup drawn over the dock owns the click. (Floating dock
+        // windows are Middle, and may hold documents themselves.)
+        if ctx.layer_id_at(pos).is_some_and(|l| l.order > egui::Order::Middle) {
+            return;
+        }
+        let hit = self.dock.iter_leaves().any(|(_, leaf)| {
+            let bar = egui::Rect::from_min_size(leaf.rect.min, egui::vec2(leaf.rect.width(), tab_bar_height));
+            bar.contains(pos) && leaf.tabs.iter().any(|t| matches!(t, PanelKind::Document(_)))
+        });
+        if hit {
+            state.pending.push(crate::actions::Action::NewDocument);
+        }
     }
 
     /// Snap floating panel windows to the screen edges after they are dropped.
@@ -612,6 +646,9 @@ impl Workspace {
 
 struct Viewer<'a> {
     state: &'a mut AppState,
+    /// Every tab button drawn this frame, so a double-click can tell a tab
+    /// from the empty tab-bar space past it.
+    tab_rects: Vec<egui::Rect>,
 }
 
 impl TabViewer for Viewer<'_> {
@@ -738,6 +775,7 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn on_tab_button(&mut self, tab: &mut Self::Tab, response: &egui::Response) {
+        self.tab_rects.push(response.rect);
         if *tab == PanelKind::Tools {
             let locked = self.state.settings.ui.tools_locked;
             response.clone().on_hover_text(if locked {

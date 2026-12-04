@@ -5,8 +5,10 @@
 //! Stdlib only, so it works the same on Linux and Windows: the running
 //! instance listens on a loopback TCP port and records `port` + a random
 //! token in `<config dir>/instance.lock`. A newcomer connects, sends the
-//! token and one absolute path per line, and reads a one-byte ack. A stale
-//! lock (no listener, wrong token) is simply overwritten by the newcomer.
+//! token and one absolute path per line, and reads a one-byte ack. A line
+//! `?tool=<name>` (never an absolute path) asks for a tool to be selected
+//! too. A stale lock (no listener, wrong token) is simply overwritten by the
+//! newcomer.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -23,10 +25,20 @@ pub const NO_FORWARD_ENV: &str = "QSKETCH_NO_FORWARD";
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Listener owned by the primary instance. Received paths are delivered on
-/// `rx`; an empty batch means "just raise the window".
+/// What one launch asks for: files to open and, optionally, a tool to pick
+/// (`qsketch --tool brush shot.png`, as the Print key's script runs it).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    pub files: Vec<PathBuf>,
+    pub tool: Option<String>,
+}
+
+const TOOL_PREFIX: &str = "?tool=";
+
+/// Listener owned by the primary instance. Received launches are delivered on
+/// `rx`; an empty one means "just raise the window".
 pub struct Primary {
-    pub rx: Receiver<Vec<PathBuf>>,
+    pub rx: Receiver<Launch>,
     lock_path: Option<PathBuf>,
 }
 
@@ -46,15 +58,15 @@ pub enum Outcome {
     Forwarded,
 }
 
-/// Try to forward `files` to a running instance; otherwise become the primary.
+/// Try to forward `launch` to a running instance; otherwise become the primary.
 /// `on_message` is invoked from the listener thread after each batch is
 /// queued (used to wake the UI thread).
-pub fn acquire(files: &[PathBuf], on_message: impl Fn() + Send + 'static) -> Outcome {
+pub fn acquire(launch: &Launch, on_message: impl Fn() + Send + 'static) -> Outcome {
     let lock_path = Settings::config_dir().map(|d| d.join(LOCK_FILE));
     let skip_forward = std::env::var_os(NO_FORWARD_ENV).is_some();
     if let Some(lp) = lock_path.as_ref().filter(|_| !skip_forward) {
         if let Some((port, token)) = read_lock(lp) {
-            if forward(port, &token, files) {
+            if forward(port, &token, launch) {
                 return Outcome::Forwarded;
             }
         }
@@ -77,8 +89,8 @@ pub fn acquire(files: &[PathBuf], on_message: impl Fn() + Send + 'static) -> Out
         .name("single-instance".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
-                if let Some(paths) = handle_client(stream, &token) {
-                    if tx.send(paths).is_err() {
+                if let Some(launch) = handle_client(stream, &token) {
+                    if tx.send(launch).is_err() {
                         break;
                     }
                     on_message();
@@ -89,7 +101,7 @@ pub fn acquire(files: &[PathBuf], on_message: impl Fn() + Send + 'static) -> Out
     Outcome::Primary(Primary { rx, lock_path: if written { lock_path } else { None } })
 }
 
-fn handle_client(mut stream: TcpStream, token: &str) -> Option<Vec<PathBuf>> {
+fn handle_client(mut stream: TcpStream, token: &str) -> Option<Launch> {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let mut reader = BufReader::new(stream.try_clone().ok()?);
@@ -98,24 +110,30 @@ fn handle_client(mut stream: TcpStream, token: &str) -> Option<Vec<PathBuf>> {
     if first.trim_end() != token {
         return None;
     }
-    let mut paths = Vec::new();
+    let mut launch = Launch::default();
     for line in reader.lines().map_while(Result::ok) {
         if line.is_empty() {
             continue;
         }
-        paths.push(PathBuf::from(line));
+        match line.strip_prefix(TOOL_PREFIX) {
+            Some(tool) => launch.tool = Some(tool.to_string()),
+            None => launch.files.push(PathBuf::from(line)),
+        }
     }
     let _ = stream.write_all(b"\x06");
-    Some(paths)
+    Some(launch)
 }
 
-fn forward(port: u16, token: &str, files: &[PathBuf]) -> bool {
+fn forward(port: u16, token: &str, launch: &Launch) -> bool {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) else { return false };
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let mut msg = format!("{token}\n");
-    for f in files {
+    if let Some(tool) = launch.tool.as_deref().filter(|t| !t.contains('\n')) {
+        msg.push_str(&format!("{TOOL_PREFIX}{tool}\n"));
+    }
+    for f in &launch.files {
         let abs = std::fs::canonicalize(f).unwrap_or_else(|_| f.clone());
         let s = abs.to_string_lossy();
         if s.contains('\n') {
@@ -177,11 +195,14 @@ mod tests {
             }
             got
         });
-        let files = vec![PathBuf::from("/tmp/a.qsk"), PathBuf::from("/tmp/b c.png")];
-        assert!(forward(port, &token, &files));
-        assert!(!forward(port, "wrong", &files));
+        let launch = Launch {
+            files: vec![PathBuf::from("/tmp/a.qsk"), PathBuf::from("/tmp/b c.png")],
+            tool: Some("brush".into()),
+        };
+        assert!(forward(port, &token, &launch));
+        assert!(!forward(port, "wrong", &launch));
         let got = server.join().unwrap();
-        assert_eq!(got[0].as_ref().unwrap(), &files);
+        assert_eq!(got[0].as_ref().unwrap(), &launch);
         assert!(got[1].is_none());
     }
 
@@ -190,6 +211,6 @@ mod tests {
         let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = l.local_addr().unwrap().port();
         drop(l);
-        assert!(!forward(port, "x", &[]));
+        assert!(!forward(port, "x", &Launch::default()));
     }
 }

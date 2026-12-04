@@ -214,7 +214,7 @@ pub fn handle_gradient(state: &mut AppState, doc_id: DocId, ev: CanvasEvent) {
             if start.dist(end) < 1.0 {
                 return;
             }
-            let (fg, bg) = (state.fg, state.bg);
+            let stops = state.tool_opts.gradient_stops(state.fg, state.bg);
             let kind = state.tool_opts.gradient_kind;
             let Some(entry) = state.doc_mut(doc_id) else { return };
             let li = entry.doc.state().active;
@@ -222,7 +222,7 @@ pub fn handle_gradient(state: &mut AppState, doc_id: DocId, ev: CanvasEvent) {
                 state.toasts.push(Level::Info, "The active layer is locked or hidden.");
                 return;
             }
-            let dirty = ops::gradient_fill(entry.doc.state_mut(), li, start, end, fg, bg, kind);
+            let dirty = ops::gradient_fill_stops(entry.doc.state_mut(), li, start, end, &stops, kind);
             entry.doc.mark_dirty_rect(dirty);
             entry.doc.commit("Gradient");
         }

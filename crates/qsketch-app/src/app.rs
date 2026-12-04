@@ -80,7 +80,7 @@ fn resize_settled(ctx: &Context) {
 impl QSketchApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        files: Vec<std::path::PathBuf>,
+        launch: crate::single_instance::Launch,
         instance: crate::single_instance::Primary,
         trace: crate::startup_trace::StartupTrace,
     ) -> Self {
@@ -169,6 +169,10 @@ impl QSketchApp {
             shift_during_ctrl: false,
             auto_update_checked: false,
         };
+        if let Some(tool) = launch.tool.as_deref() {
+            app.apply_launch_tool(tool);
+        }
+        let files = launch.files;
         if files.is_empty() {
             let g = &app.state.settings.general;
             let bg = match g.new_doc_background {
@@ -176,8 +180,12 @@ impl QSketchApp {
                 NewDocBackground::Transparent => None,
                 NewDocBackground::BackgroundColor => Some(app.state.bg),
             };
+            // Like File > New: an image on the clipboard sets the size.
+            let (w, h) = crate::clipboard::os_image_size()
+                .filter(|&(w, h)| w <= 16384 && h <= 16384)
+                .unwrap_or((g.new_doc_width, g.new_doc_height));
             let title = app.state.untitled_title();
-            let id = app.state.add_document(Document::new(g.new_doc_width, g.new_doc_height, bg, title));
+            let id = app.state.add_document(Document::new(w, h, bg, title));
             app.workspace.add_document(id);
         } else {
             app.state.open_file_requests = files;
@@ -189,6 +197,15 @@ impl QSketchApp {
         app
     }
 
+    /// Select the tool a launch named (`--tool brush`); an unknown name is
+    /// logged and ignored.
+    fn apply_launch_tool(&mut self, name: &str) {
+        match crate::tools::ToolKind::from_name(name) {
+            Some(t) => self.state.set_tool(t),
+            None => log::warn!("--tool {name:?}: no such tool"),
+        }
+    }
+
     // ---------------------------------------------------------------------
     // Frame
 
@@ -196,8 +213,11 @@ impl QSketchApp {
         // Files forwarded by a second launch (file manager "Open with"): open
         // them as tabs and bring this window to the front.
         let mut forwarded = false;
-        while let Ok(paths) = self.instance.rx.try_recv() {
-            self.state.open_file_requests.extend(paths);
+        while let Ok(launch) = self.instance.rx.try_recv() {
+            self.state.open_file_requests.extend(launch.files);
+            if let Some(tool) = launch.tool.as_deref() {
+                self.apply_launch_tool(tool);
+            }
             forwarded = true;
         }
         if forwarded {
@@ -3028,14 +3048,23 @@ impl eframe::App for QSketchApp {
         }
         if !hidden {
             let opt_frame = egui::Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(4, 0));
-            egui::Panel::top("tool_options").resizable(false).frame(opt_frame).show(ui, |ui| {
+            // The bar's height is a whole number of rows, never its contents'
+            // height: a tall control (a paste's fields) or a temporary tool
+            // while Space is held must not make it jump. The row count comes
+            // from last frame's layout, which wraps to the window's width.
+            let rows_id = egui::Id::new("tool_options_rows");
+            let rows = ctx.data(|d| d.get_temp::<usize>(rows_id)).unwrap_or(1);
+            let height = crate::panels::tool_options::bar_height(rows);
+            egui::Panel::top("tool_options").resizable(false).exact_size(height).frame(opt_frame).show(ui, |ui| {
                 texture(ui);
-                // Fixed height so the bar never jumps when its contents change
-                // (e.g. a temporary tool while Space is held).
-                ui.set_min_height(crate::panels::tool_options::BAR_HEIGHT);
-                ui.set_max_height(crate::panels::tool_options::BAR_HEIGHT);
+                ui.set_min_height(height);
+                ui.set_max_height(height);
                 ui.add_space(1.0);
-                crate::panels::tool_options::ui(ui, &mut self.state);
+                let needed = crate::panels::tool_options::ui(ui, &mut self.state);
+                if needed != rows {
+                    ctx.data_mut(|d| d.insert_temp(rows_id, needed));
+                    ctx.request_repaint();
+                }
             });
             let status_frame = egui::Frame::new().fill(p.panel_alt).inner_margin(egui::Margin::symmetric(4, 0));
             egui::Panel::bottom("status_bar").frame(status_frame).show(ui, |ui| {
