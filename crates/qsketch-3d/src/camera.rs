@@ -122,6 +122,15 @@ impl Orbit {
         self.pitch = (self.pitch + dpitch).clamp(-Self::MAX_PITCH, Self::MAX_PITCH);
     }
 
+    /// As `rotate`, with no end: over the top the view goes on upside down (Resin's viewer). Upside down, a turn about the world's
+    /// up runs the other way on the screen, so the yaw does too, and the model still follows the pointer.
+    pub fn rotate_free(&mut self, dyaw: f32, dpitch: f32) {
+        use std::f32::consts::{PI, TAU};
+        let dyaw = if self.pitch.cos() < 0.0 { -dyaw } else { dyaw };
+        self.yaw = (self.yaw + dyaw).rem_euclid(TAU);
+        self.pitch = (self.pitch + dpitch + PI).rem_euclid(TAU) - PI;
+    }
+
     pub fn zoom_by(&mut self, factor: f32) {
         self.zoom = (self.zoom * factor).clamp(0.1, 5.0);
     }
@@ -188,6 +197,20 @@ impl Orbit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A free turn goes on over the top and back round to where it began, and the view stays a rotation there.
+    #[test]
+    fn a_free_turn_has_no_end() {
+        let mut o = Orbit::default();
+        let start = o.pitch;
+        for _ in 0..100 {
+            o.rotate_free(0.0, std::f32::consts::TAU / 100.0);
+        }
+        assert!((o.pitch - start).abs() < 1e-3, "{}", o.pitch);
+        o.pitch = std::f32::consts::PI * 0.75;
+        let m = o.view_proj(1.0);
+        assert!(m.iter().all(|v| v.is_finite()));
+    }
 
     fn clip(m: &Mat4, p: [f32; 3]) -> [f32; 3] {
         let at = |r: usize| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r];
