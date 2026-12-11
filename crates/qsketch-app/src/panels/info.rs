@@ -1,4 +1,4 @@
-//! Info panel: cursor position, color under cursor, document and view facts.
+//! Info panel: cursor position, color under cursor, document and view facts, and the open model's controls.
 
 use egui::Ui;
 
@@ -6,11 +6,24 @@ use crate::state::AppState;
 use crate::ui::widgets::{rgba_to_color32, Swatch};
 
 pub fn ui(ui: &mut Ui, state: &mut AppState) {
-    let Some(entry) = state.active() else {
+    if state.active().is_none() && !state.model.has_options() {
         ui.centered_and_justified(|ui| ui.label(egui::RichText::new("No document").weak()));
         return;
-    };
+    }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        document_rows(ui, state);
+        // The open model's controls live here, so the Model tab is all view and the two can be docked apart.
+        crate::panels::model::info_section(ui, state);
+    });
+    let _ = rgba_to_color32;
+}
+
+fn document_rows(ui: &mut Ui, state: &AppState) {
+    let Some(entry) = state.active() else {
+        ui.label(egui::RichText::new("No document").weak());
+        return;
+    };
+    {
         egui::Grid::new("info_grid").num_columns(2).spacing([10.0, 4.0]).striped(true).show(ui, |ui| {
             ui.label(egui::RichText::new("Cursor").weak());
             match state.hover_doc_pos {
@@ -101,6 +114,5 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) {
             ui.label(format!("{} · {} edits · {} saves", st.work_time_text(), st.edits, st.saves));
             ui.end_row();
         });
-    });
-    let _ = rgba_to_color32;
+    }
 }

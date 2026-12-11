@@ -4,9 +4,11 @@ All notable changes to qSketch are documented in this file.
 
 ## Unreleased
 
-- Model panel: in a wide, short panel the controls column beside the 3D view
-  is narrower (about a third of the panel, at most 340 points, instead of
-  half), so the model gets most of the panel.
+- The Model tab is now only the 3D view. Its controls (Open, Rotate, the
+  texture choice, parts, colors and sections) moved to a **Model** section at
+  the bottom of the Info tab, shown while a model is open, so the view and
+  the controls can be docked apart. When the Info tab is closed or behind
+  another tab, an **Options…** button in the view's corner brings it forward.
 
 ## 0.76.1 — 2026-12-11
 

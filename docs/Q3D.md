@@ -45,6 +45,9 @@ a separate viewer, because selecting and highlighting need the canvas and the 3D
   then copied into the panel.
 - Controls: drag to orbit, scroll to zoom, middle or right-drag to slide the model, spin, texture document (the
   active one or a fixed one), and rotate 90 degrees, since generated models often come in with the wrong axis up.
+- The Model tab is the 3D view alone. Its buttons, parts, colors and sections are a **Model** section of the Info
+  tab, shown while a model is open, so the view and the controls dock apart; with the Info tab hidden, the view has
+  an **Options…** button that brings it forward.
 - **Extract Texture** saves the color texture stored inside the model (PNG, JPEG or WebP) as `name_texture` beside
   it, never overwriting, and opens that as the texture document. The model file itself is not changed. A model with a
   texture of its own opens wearing it: `name_texture` if an earlier extraction left it (with any paint since), or the

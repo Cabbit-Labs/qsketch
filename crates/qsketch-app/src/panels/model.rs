@@ -61,6 +61,10 @@ pub fn paint_guides(
 
 #[derive(Default)]
 pub struct Model {
+    /// The frame `tick` last ran in.
+    ticked: Option<u64>,
+    /// The frame the Info tab's Model section was last drawn in.
+    options_drawn: Option<u64>,
     mesh: Option<Arc<Mesh>>,
     path: Option<PathBuf>,
     /// Bumped per load so the GPU copy of the mesh is replaced.
@@ -241,6 +245,11 @@ struct SectionMap {
 
 impl Model {
     /// Starts loading a `.glb` on another thread; the panel shows it, or why it failed, when that finishes.
+    /// Whether there is a model (open, opening, or failed to open) for the Info tab's Model section to show.
+    pub fn has_options(&self) -> bool {
+        self.mesh.is_some() || self.loading.is_some() || self.error.is_some()
+    }
+
     pub fn open(&mut self, path: &Path) {
         let (send, receive) = mpsc::channel();
         let file = path.to_path_buf();
@@ -696,7 +705,14 @@ fn finish_rearrange(ui: &Ui, state: &mut AppState) {
     }
 }
 
-pub fn ui(ui: &mut Ui, state: &mut AppState) {
+/// The work both Model tabs depend on, done once a frame by whichever is drawn first: either can be hidden behind
+/// another tab while the other shows.
+fn tick(ui: &Ui, state: &mut AppState) {
+    let frame = ui.ctx().cumulative_frame_nr();
+    if state.model.ticked == Some(frame) {
+        return;
+    }
+    state.model.ticked = Some(frame);
     finish_rearrange(ui, state);
     if let Some(path) = state.model.finish_loading(ui.ctx()) {
         state.settings.push_recent(path);
@@ -706,13 +722,22 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) {
     if state.model.unsaved && ui.memory(|m| m.focused().is_none()) {
         state.model.save_sections();
     }
+}
+
+/// The Model tab: the 3D view alone. Its controls are a section of the Info tab, so each can be docked where it suits.
+pub fn ui(ui: &mut Ui, state: &mut AppState) {
+    tick(ui, state);
     let Some(mesh) = state.model.mesh.clone() else {
-        status_rows(ui, state);
+        status(ui, state);
         // The model worked on last, from the recent files, is one click away.
         let last = state.settings.general.recent_files.iter().find(|p| is_model(p) && p.is_file()).cloned();
         ui.add_space(ui.available_height() * 0.35);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new("Open a .glb model to see it here").weak());
+            ui.add_space(6.0);
+            if ui.button("Open…").clicked() {
+                choose_file(state);
+            }
             if let Some(last) = last {
                 let name = last.file_name().unwrap_or_default().to_string_lossy().to_string();
                 ui.add_space(6.0);
@@ -723,30 +748,42 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) {
         });
         return;
     };
-
-    // A wide, short panel (a window tiled to half a screen) puts the controls in a scrolling column beside the view;
-    // stacked above it they would leave the view a strip. The column stays narrow (its rows wrap and it scrolls),
-    // so the view gets most of the panel.
-    let (width, height) = (ui.available_width(), ui.available_height());
-    if width > height * 1.4 && width > 400.0 {
-        let column = (width * 0.36).clamp(240.0, 340.0);
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(egui::vec2(column, height), egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                egui::ScrollArea::vertical().id_salt("model_controls").auto_shrink([false, false]).show(ui, |ui| {
-                    controls(ui, state);
-                });
-            });
-            view(ui, state, mesh);
-        });
-    } else {
-        controls(ui, state);
-        view(ui, state, mesh);
+    let rect = ui.available_rect_before_wrap();
+    view(ui, state, mesh);
+    // With the options closed or behind another tab, the view offers the way back to them.
+    let frame = ui.ctx().cumulative_frame_nr();
+    if state.model.options_drawn.is_none_or(|drawn| drawn + 2 < frame) {
+        // Top right: the view's notes start at the top left.
+        let at = egui::Rect::from_min_size(rect.right_top() + egui::vec2(-96.0, 6.0), egui::vec2(90.0, 24.0));
+        let button = ui.put(at, egui::Button::new("Options…").small());
+        if button.on_hover_text("Show the model's options, in the Info tab").clicked() {
+            state.show_panel_requests.push(crate::workspace::PanelKind::Info);
+        }
     }
 }
 
-/// The toolbar, then any error and the loading spinner.
-fn status_rows(ui: &mut Ui, state: &mut AppState) {
-    toolbar(ui, state);
+/// The Info tab's Model section: everything about the model but the 3D view. Nothing while no model is open or
+/// opening (the empty Model tab has the way in).
+pub fn info_section(ui: &mut Ui, state: &mut AppState) {
+    tick(ui, state);
+    if !state.model.has_options() {
+        return;
+    }
+    state.model.options_drawn = Some(ui.ctx().cumulative_frame_nr());
+    ui.add_space(4.0);
+    egui::CollapsingHeader::new("Model").id_salt("model_info_header").default_open(true).show(ui, |ui| {
+        toolbar(ui, state);
+        status(ui, state);
+        if state.model.mesh.is_some() {
+            parts_row(ui, state);
+            colors_here(ui, state);
+            section_row(ui, state);
+        }
+    });
+}
+
+/// Any error, and the loading spinner.
+fn status(ui: &mut Ui, state: &mut AppState) {
     if let Some(error) = &state.model.error {
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
@@ -757,14 +794,6 @@ fn status_rows(ui: &mut Ui, state: &mut AppState) {
             ui.label(format!("Opening {name}…"));
         });
     }
-}
-
-/// Everything above (or beside) the 3D view.
-fn controls(ui: &mut Ui, state: &mut AppState) {
-    status_rows(ui, state);
-    parts_row(ui, state);
-    colors_here(ui, state);
-    section_row(ui, state);
 }
 
 /// The colors of the texture region the pointer was last over on the canvas, as swatches that pick the brush

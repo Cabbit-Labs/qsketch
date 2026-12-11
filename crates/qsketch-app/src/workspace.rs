@@ -476,7 +476,7 @@ impl Workspace {
         // Fall back to a floating window.
         let size = match kind {
             PanelKind::BrushSettings => egui::vec2(640.0, 560.0),
-            // Room for the controls on two rows and a view large enough to judge paint by.
+            // A view large enough to judge paint by.
             PanelKind::Model => egui::vec2(440.0, 560.0),
             _ => egui::vec2(260.0, 360.0),
         };
