@@ -571,8 +571,8 @@ impl BrushSettings {
         let disc = matches!(mode, PaintMode::Smudge | PaintMode::Blur);
         let tip = if disc || self.is_round() { None } else { Some(tip?) };
         let r = self.dab_radius(pressure);
-        // Only the analytic dab lands on whole pixels, and not under Smudge or Blur.
-        let center = if self.antialias || disc || tip.is_some() { center } else { pixel_snap(center, r) };
+        // A hard-edged dab lands on whole pixels, though not under Smudge or Blur.
+        let center = if self.antialias || disc { center } else { pixel_snap(center, r) };
         let alpha = (if self.pressure_opacity { self.flow * pressure } else { self.flow }) * self.opacity;
         // Same bounds the rasterizer walks: rotating an r × r·roundness
         // ellipse keeps it inside r, and the anti-aliased rim adds a pixel.
@@ -1398,7 +1398,10 @@ impl StrokeEngine {
         }
         let dab_color = self.color_for(pressure);
         let r = shape.radius;
-        let center = if !self.settings.antialias && self.settings.is_round() { pixel_snap(center, r) } else { center };
+        // A hard-edged dab lands on whole pixels, image tips too: stamped at
+        // the pointer's sub-pixel position, the same tip would threshold to a
+        // slightly different shape with every dab.
+        let center = if !self.settings.antialias { pixel_snap(center, r) } else { center };
         // Bounding radius: rotation of an r × r·roundness ellipse stays within r.
         let rect =
             IRect::from_f32_bounds(center.x - r - 1.0, center.y - r - 1.0, center.x + r + 1.0, center.y + r + 1.0)
@@ -2240,6 +2243,66 @@ mod tests {
         }
         assert!(far > 12.0, "the dabs were thrown: {far}");
         assert!(far <= reach + 1.5, "ink at {far}, reach {reach}");
+    }
+
+    /// A hard-edged dab is one fixed set of pixels: moving the pointer within
+    /// or across pixels moves the shape whole and never reshapes it.
+    #[test]
+    fn a_hard_dab_keeps_its_shape_wherever_the_pointer_is() {
+        let shape_at = |s: &BrushSettings, at: Pt| -> Vec<(i32, i32)> {
+            let cov = s.dab_coverage_with(PaintMode::Paint, None, at, 1.0).unwrap();
+            let mut px: Vec<(i32, i32)> = (0..cov.alpha.len() as i32)
+                .filter(|&i| cov.alpha[i as usize] > 0.0)
+                .map(|i| (cov.rect.x + i % cov.rect.w, cov.rect.y + i / cov.rect.w))
+                .collect();
+            let (mx, my) = (px.iter().map(|p| p.0).min().unwrap(), px.iter().map(|p| p.1).min().unwrap());
+            px.iter_mut().for_each(|p| *p = (p.0 - mx, p.1 - my));
+            px
+        };
+        let mut bad = Vec::new();
+        for size in [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 12.0, 15.0, 16.0, 2.5, 3.3, 4.5, 6.7, 7.5] {
+            let mut s = BrushSettings::preset("Pixel");
+            s.size = size;
+            let first = shape_at(&s, Pt::new(40.0, 40.0));
+            'pos: for iy in 0..40 {
+                for ix in 0..40 {
+                    let at = Pt::new(40.0 + ix as f32 * 0.05, 40.0 + iy as f32 * 0.05);
+                    if shape_at(&s, at) != first {
+                        bad.push((size, at.x, at.y, first.len(), shape_at(&s, at).len()));
+                        break 'pos;
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "shape changed (size, x, y, pixels before, after): {bad:?}");
+
+        // The same holds for an image tip with anti-aliasing off (a pencil
+        // holding the Flat Marker, say), turned and squashed.
+        let tip = corner_tip();
+        for size in [3.0, 8.0, 9.0, 13.0] {
+            let s = BrushSettings {
+                size,
+                antialias: false,
+                tip: "corner".into(),
+                angle: 30.0,
+                roundness: 0.7,
+                ..Default::default()
+            };
+            let shape = |at: Pt| {
+                let cov = s.dab_coverage_with(PaintMode::Paint, Some(&tip), at, 1.0).unwrap();
+                let on: Vec<usize> = (0..cov.alpha.len()).filter(|&i| cov.alpha[i] > 0.0).collect();
+                let first = on.first().copied().unwrap_or(0);
+                on.iter().map(|i| i - first).collect::<Vec<_>>()
+            };
+            let first = shape(Pt::new(40.0, 40.0));
+            assert!(!first.is_empty());
+            for iy in 0..40 {
+                for ix in 0..40 {
+                    let at = Pt::new(40.0 + ix as f32 * 0.05, 40.0 + iy as f32 * 0.05);
+                    assert_eq!(shape(at), first, "size {size} at {at:?}");
+                }
+            }
+        }
     }
 
     #[test]

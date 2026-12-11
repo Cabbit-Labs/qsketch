@@ -376,7 +376,7 @@ pub(super) fn feed(state: &mut AppState, doc_id: DocId, sample: StrokeSample) {
     // and its mirror must land on the mirrored pixel, not one over.
     let snapped = {
         let st = engine.settings();
-        if !st.antialias && st.is_round() {
+        if !st.antialias {
             // The width the engine just painted with, after any pressure taper.
             let pressure = engine.painted_pressure().unwrap_or(sample.pressure);
             qsketch_core::brush::pixel_snap(sample.pos, st.dab_radius(pressure))

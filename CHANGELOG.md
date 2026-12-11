@@ -2,6 +2,14 @@
 
 All notable changes to qSketch are documented in this file.
 
+## Unreleased
+
+- A brush with anti-aliasing off and an image tip (a pencil holding the Flat
+  Marker, say) stamps the same whole-pixel shape with every dab, and its
+  cursor keeps that shape as the pointer moves. It used to be stamped at the
+  pointer's sub-pixel position, so the shape wobbled by a pixel here and
+  there.
+
 ## 0.76.0 — 2026-12-11
 
 - The brush cursor is one outline along the pixel grid, for every brush. A
