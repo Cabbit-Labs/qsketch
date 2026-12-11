@@ -286,6 +286,14 @@ pub struct PaletteRegion {
     pub name: Option<String>,
 }
 
+/// The Resin project a model was exported from, if its file names one (`asset.extras.resin.project`): what the Model
+/// panel hands back to with Back to Resin.
+pub fn resin_project(glb: &[u8]) -> Option<std::path::PathBuf> {
+    let (json, _) = split_glb(glb).ok()?;
+    let root: Value = serde_json::from_slice(json).ok()?;
+    root.pointer("/asset/extras/resin/project")?.as_str().map(std::path::PathBuf::from)
+}
+
 /// The palette regions of the base color image, from its `extras.palette_regions`: `{"size": [w, h], "regions":
 /// [{"rect": [x, y, w, h], "colors": [[r, g, b, a], ...], "name": "..."}]}` (the name optional), and the image
 /// size they were written for. Empty

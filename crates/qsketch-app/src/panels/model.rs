@@ -9,7 +9,7 @@ use std::sync::Arc;
 use egui::{epaint::Vertex as ScreenVertex, Color32, RichText, Sense, Ui};
 use qsketch_3d::camera::{model_matrix, mul, pick_triangle, up_in_mesh};
 use qsketch_3d::hidden::{find_hidden, without_triangles};
-use qsketch_3d::mesh::{embedded_texture, palette_regions, texture_look, EmbeddedImage, TextureLook};
+use qsketch_3d::mesh::{embedded_texture, palette_regions, resin_project, texture_look, EmbeddedImage, TextureLook};
 use qsketch_3d::unwrap::{rearrange, section_coverage, section_map, Report, Texture, NO_SECTION};
 use qsketch_3d::{find_sections, Mesh, Orbit, Sections};
 use qsketch_core::palette::{Palette, PaletteRegion};
@@ -33,6 +33,31 @@ const MAX_MAP_SIDE: u32 = 2048;
 const CANVAS_HIGHLIGHT: Color32 = Color32::from_rgba_premultiplied(0, 90, 115, 120);
 /// Laid over texels that no shown part of the model uses, with Dim Unused Texels.
 const CANVAS_UNUSED: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 175);
+/// The most triangles a model may have for its UV guides to be drawn.
+const UV_GUIDE_TRIANGLES: usize = 20_000;
+const UV_GUIDE: Color32 = Color32::from_rgba_premultiplied(90, 225, 160, 230);
+const UV_GUIDE_UNDER: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 110);
+
+/// Draws UV guides (`Model::canvas_guides`) over a document `width` by `height` pixels: a thin light line on a dark one,
+/// so it reads on any paint.
+pub fn paint_guides(
+    painter: &egui::Painter,
+    view: &crate::canvas::view::CanvasView,
+    width: f32,
+    height: f32,
+    edges: &[[[f32; 2]; 2]],
+) {
+    let at = |p: [f32; 2]| view.doc_to_screen(Pt::new(p[0] * width, p[1] * height));
+    let clip = painter.clip_rect().expand(2.0);
+    for [a, b] in edges {
+        let (a, b) = (at(*a), at(*b));
+        if !clip.intersects(egui::Rect::from_two_pos(a, b)) {
+            continue;
+        }
+        painter.line_segment([a, b], egui::Stroke::new(2.5, UV_GUIDE_UNDER));
+        painter.line_segment([a, b], egui::Stroke::new(1.0, UV_GUIDE));
+    }
+}
 
 #[derive(Default)]
 pub struct Model {
@@ -88,6 +113,12 @@ pub struct Model {
     regions_doc: Option<DocId>,
     /// The palette region the pointer was last over on that document's canvas, whose colors the panel offers.
     color_region: Option<usize>,
+    /// The Resin project the model was exported from, if its file names one: Back to Resin hands back to it.
+    origin: Option<PathBuf>,
+    /// Draw the model's triangles' edges over the texture's canvas, where they lie on it.
+    uv_guides: bool,
+    /// Those edges (each end a share of the texture's width and height), and the model and hidden-part generations they are of.
+    guides: Option<((u64, u64), Arc<Vec<[[f32; 2]; 2]>>)>,
 }
 
 /// The model file's palette regions as the document's kind.
@@ -131,6 +162,8 @@ struct Loaded {
     /// Which named parts were shown when the sidecar was written, one entry per part.
     shown: Option<Vec<bool>>,
     palettes: Option<([u32; 2], Arc<Vec<PaletteRegion>>)>,
+    /// The Resin project it was exported from.
+    origin: Option<PathBuf>,
 }
 
 /// Reads a model and its sidecar. Without a sidecar the sections are found here when `find` is set.
@@ -173,7 +206,8 @@ fn load(path: &Path, find: bool) -> anyhow::Result<Loaded> {
     };
     let (embedded, look) = (embedded_texture(&bytes), texture_look(&bytes));
     let palettes = read_palettes(&bytes);
-    Ok(Loaded { path: path.to_path_buf(), embedded, look, mesh, sections, turns, edited, shown, palettes })
+    let origin = resin_project(&bytes);
+    Ok(Loaded { path: path.to_path_buf(), embedded, look, mesh, sections, turns, edited, shown, palettes, origin })
 }
 
 /// The selected section's highlight for a canvas: one image the size of the texture. Cheap to take each frame.
@@ -248,6 +282,10 @@ impl Model {
         self.embedded = loaded.embedded;
         self.look = loaded.look;
         self.palettes = loaded.palettes;
+        // A model handed over by Resin is here to be painted: its texture's canvas starts with the UV guides on.
+        self.origin = loaded.origin;
+        self.uv_guides |= self.origin.is_some();
+        self.guides = None;
         (self.center, self.radius) = loaded.mesh.bounds();
         self.mesh = Some(Arc::new(loaded.mesh));
         self.path = Some(loaded.path);
@@ -360,6 +398,39 @@ impl Model {
             self.map = Some(SectionMap { key, size, owner, image: None });
         }
         self.map.as_mut()
+    }
+
+    /// The UV guides for a canvas, if it shows the document this model is wearing and they are on: the edges of the shown
+    /// triangles as they lie on the texture, each once. None for a model of more triangles than lines stay readable (or quick) for.
+    pub fn canvas_guides(&mut self, doc: DocId, active: Option<DocId>) -> Option<Arc<Vec<[[f32; 2]; 2]>>> {
+        if !self.uv_guides || !self.wears(doc, active) {
+            return None;
+        }
+        let mesh = self.mesh.as_ref()?;
+        if mesh.triangle_count() > UV_GUIDE_TRIANGLES {
+            return None;
+        }
+        let key = (self.generation, self.hidden_generation);
+        if self.guides.as_ref().is_none_or(|(made, _)| *made != key) {
+            let hidden = self.hidden.as_deref();
+            let mut seen = std::collections::HashSet::new();
+            let mut edges = Vec::new();
+            for (t, corners) in mesh.indices.chunks_exact(3).enumerate() {
+                if hidden.is_some_and(|h| h.get(t).copied().unwrap_or(false)) {
+                    continue;
+                }
+                let uv = |k: usize| mesh.vertices.get(corners[k] as usize).map_or([0.0; 2], |v| v.uv);
+                for (a, b) in [(uv(0), uv(1)), (uv(1), uv(2)), (uv(2), uv(0))] {
+                    let bits = |p: [f32; 2]| (p[0].to_bits(), p[1].to_bits());
+                    let name = if bits(a) <= bits(b) { (bits(a), bits(b)) } else { (bits(b), bits(a)) };
+                    if a != b && seen.insert(name) {
+                        edges.push([a, b]);
+                    }
+                }
+            }
+            self.guides = Some((key, Arc::new(edges)));
+        }
+        self.guides.as_ref().map(|(_, edges)| edges.clone())
     }
 
     /// The highlight for a canvas, if it shows the document this model is wearing.
@@ -505,6 +576,18 @@ fn wear_own_texture(state: &mut AppState) {
         }
     } else {
         extract_texture(state);
+    }
+}
+
+/// Back to Resin: saves the document the model wears (Resin, following that file, takes it in) and hands the model's project
+/// to the Resin window that is open, or starts one (`resin --remote`).
+fn back_to_resin(state: &mut AppState, project: &Path) {
+    if let Some(doc) = state.model.texture.or(state.active_doc) {
+        crate::files::save(state, doc);
+    }
+    let program = std::env::var("QSKETCH_RESIN").unwrap_or_else(|_| "resin".into());
+    if let Err(e) = std::process::Command::new(&program).arg("--remote").arg(project).spawn() {
+        state.toasts.push(crate::ui::toasts::Level::Error, format!("Couldn't start {program}: {e}"));
     }
 }
 
@@ -931,6 +1014,10 @@ fn section_row(ui: &mut Ui, state: &mut AppState) {
         ui.checkbox(&mut model.show_on_canvas, "Show on Canvas").on_hover_text(
             "Tint the selected section on the texture. Ctrl+Alt+right-click the canvas to select the section painted there.",
         );
+        let many = model.mesh.as_ref().is_some_and(|m| m.triangle_count() > UV_GUIDE_TRIANGLES);
+        ui.add_enabled(!many, egui::Checkbox::new(&mut model.uv_guides, "UV Guides"))
+            .on_hover_text("Draw the edges of the model's faces over the texture where they lie on it. Only shown: never saved into the picture")
+            .on_disabled_hover_text("This model has too many triangles for the lines to be of use");
         ui.checkbox(&mut model.dim_unused, "Dim Unused Texels").on_hover_text(
             "Darken the texture where no shown part of the model reads it, so the canvas shows what painting there would change",
         );
@@ -1092,6 +1179,14 @@ fn toolbar(ui: &mut Ui, state: &mut AppState) {
                 .clicked()
         {
             extract_texture(state);
+        }
+        if let Some(project) = state.model.origin.clone() {
+            if small_button(ui, "Back to Resin")
+                .on_hover_text("Save the texture and bring Resin forward on the model's project, which takes the texture in")
+                .clicked()
+            {
+                back_to_resin(state, &project);
+            }
         }
         ui.checkbox(&mut state.model.spin, "Spin");
         if state.model.job.is_some() {

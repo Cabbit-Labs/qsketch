@@ -30,7 +30,7 @@ a separate viewer, because selecting and highlighting need the canvas and the 3D
 | 1c | Palette regions: keep paint to a console texture's per-page colors | Done |
 | 2 | Sections: find them, list, pick on the model or the canvas, highlight in both views, rename and merge | Done; splitting a section by hand is not built |
 | 2b | Rearrange Texture: one continuous island per section, with the paint baked across | Done; a few pieces still fold |
-| 3 | Overlays: island outlines, tints, labels, mapped pixels only | Mapped pixels done (Dim Unused Texels); the rest planned |
+| 3 | Overlays: island outlines, tints, labels, mapped pixels only | Mapped pixels done (Dim Unused Texels) and UV Guides (every face's edges); the rest planned |
 | 4 | Paint limits: paint only inside a section, through the selection system | Done: Select on Canvas |
 | 5 | Paint directly on the 3D model | Later |
 | 6 | Simplifier: reduce a heavy mesh and bake its texture across | Later |
@@ -144,6 +144,20 @@ Rearrange; loading a model still uses geometry alone.
 
 Canvas overlay modes, each toggled on its own: island outlines, tint by section, tint by facing, labels, and mapped
 pixels only (everything outside the UVs shown black). Drawn from a texture rendered in UV space from the mesh.
+
+**UV Guides** (in the app): the Model panel's checkbox draws each shown triangle's edges over the texture's canvas as
+lines (`Model::canvas_guides`, `paint_guides`), each edge once, following the view's zoom and turn. They are vector lines
+over the canvas, not pixels of an overlay image, so they stay thin at any zoom. Off for a model of more than 20,000
+triangles, where they would hide the paint.
+
+### With Resin
+
+Resin (`/code/resin`) hands a model over to be painted (its File > Edit texture in qSketch, or the Paint mode's qSketch
+button): a `.glb` in Resin's cache folder whose `asset.extras.resin.project` names the project it came from
+(`qsketch_3d::mesh::resin_project`). Such a model opens with the UV guides on, wears its own texture (extracted beside
+it, kept to the project's sixteen colors by its palette region), and its panel has **Back to Resin**: the texture is
+saved and `resin --remote PROJECT` brings Resin forward. Resin watches the extracted texture and takes it in on every
+save, so Ctrl+S alone is enough to see the paint there. `QSKETCH_RESIN` names another program than `resin`.
 
 ### 4. Paint limits
 

@@ -48,6 +48,7 @@ fn pick_layer_at(state: &mut AppState, doc_id: DocId, pos: Pos2) {
 pub fn show(ui: &mut Ui, state: &mut AppState, doc_id: DocId) {
     let doc_size = state.doc(doc_id).map_or((1, 1), |d| (d.doc.width(), d.doc.height()));
     let model_overlay = state.model.canvas_overlay(ui.ctx(), doc_id, state.active_doc, doc_size);
+    let model_guides = state.model.canvas_guides(doc_id, state.active_doc);
     let avail = ui.available_size_before_wrap();
     let (rect, response) = ui.allocate_exact_size(avail, Sense::click_and_drag());
     if rect.width() < 2.0 || rect.height() < 2.0 {
@@ -612,6 +613,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState, doc_id: DocId) {
     let painter = ui.painter().with_clip_rect(rect);
     if let Some(overlay) = &model_overlay {
         overlay.paint(&painter, view, dw as f32, dh as f32);
+    }
+    if let Some(edges) = &model_guides {
+        crate::panels::model::paint_guides(&painter, view, dw as f32, dh as f32, edges);
     }
     // outline what's on the layer hovered in the Layers panel.
     let hov = ui.ctx().data(|d| d.get_temp::<(DocId, qsketch_core::layer::LayerId)>(egui::Id::new(LAYER_HOVER_ID)));

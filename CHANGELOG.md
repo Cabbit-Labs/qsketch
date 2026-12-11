@@ -2,6 +2,15 @@
 
 All notable changes to qSketch are documented in this file.
 
+## Unreleased
+
+- **UV Guides** in the Model panel draw the edges of the model's faces over
+  the texture's canvas, where they lie on it. They are only shown, never saved
+  into the picture, and are left off for a model of more than 20,000 triangles.
+- A model exported by Resin opens with the UV guides on and a **Back to Resin**
+  button: it saves the texture and brings Resin forward on the model's
+  project, which takes the texture in.
+
 ## 0.75.0 — 2026-12-04
 
 - `qsketch --tool <name> <file>` opens the file and picks that tool (by its
