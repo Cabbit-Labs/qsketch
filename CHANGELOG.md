@@ -4,13 +4,19 @@ All notable changes to qSketch are documented in this file.
 
 ## Unreleased
 
-- The brush cursor outlines the real pixels of every brush, not a smooth
-  ring. A brush with an image tip (Chalk, Leaf, Flat Marker, one of your own)
-  shows that tip's shape, turned, squashed and flipped as it will land, and
-  Smudge, Blur, Clone and the selection brush now outline their pixels too.
-  The outline stays up while a stroke is under way. Only a brush that
-  scatters or jitters its shape, or one wider than 256 px, keeps the plain
-  ring.
+- The brush cursor is one outline along the pixel grid, for every brush. A
+  brush with an image tip (Chalk, Leaf, Flat Marker, one of your own) shows
+  that tip's shape, turned, squashed and flipped as it will land, holes and
+  all; Smudge, Blur, Clone and the selection brush outline their pixels too,
+  and the outline stays up while a stroke is under way. A brush that scatters
+  or jitters shows the tip it is made of, at its set size and angle.
+- A soft or anti-aliased brush is outlined where it is down to half strength,
+  the edge it is seen to have, instead of every pixel it faintly reaches. The
+  second, inner hardness ring is gone.
+- The ink preview under the cursor is for hard-edged tips only (the Pencil, a
+  brush with anti-aliasing off): pixel work, where the color is judged before
+  the press. A soft brush no longer paints a blob over what it is about to
+  cover.
 - **UV Guides** in the Model panel draw the edges of the model's faces over
   the texture's canvas, where they lie on it. They are only shown, never saved
   into the picture, and are left off for a model of more than 20,000 triangles.

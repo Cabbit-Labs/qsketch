@@ -1222,37 +1222,34 @@ fn draw_brush_cursor(
     let r = brush.size / 2.0 * entry.view.zoom;
     let mut outline = matches!(mode, BrushCursor::Outline | BrushCursor::Both);
     let mut cross = matches!(mode, BrushCursor::Crosshair | BrushCursor::Both) || r < 3.0;
-    // A press lands on whole pixels, so show those instead of a ring that
-    // runs between them: the exact pixels this tool would mark with this tip
-    // (an image tip's own shape, the plain disc of Smudge and Blur), whatever
-    // the view's turn or stretch. The eraser does the same: it has to line up
-    // with the pencil that put the ink there. Tools that paint the foreground
-    // color also show their ink, each pixel as strong as the dab lays it; the
-    // eraser has nothing to show but the hole, so it keeps to the outline.
-    // The ink goes only while no stroke is under way (and nothing floats over
-    // the canvas): the canvas shows the real ink then.
+    // One outline, along the pixel grid: the pixels this tool would mark with
+    // this tip (an image tip's own shape, the plain disc of Smudge and Blur),
+    // whatever the view's turn or stretch. A hard-edged dab marks a pixel or
+    // leaves it, so the outline is exact. A soft or anti-aliased one fades
+    // out, and its outline runs where it is down to half strength, the edge
+    // the eye gives it; there is no second ring for the hardness.
+    //
+    // Hard-edged dabs that paint the foreground color (pixel work) also show
+    // their ink, so the color is judged against its neighbors before the
+    // press. A soft brush shows no ink: one dab says little about a stroke,
+    // and it would hide what is about to be painted over. Nor while a stroke
+    // is under way or something floats over the canvas.
     let paints_fg = matches!(tool, ToolKind::Pencil | ToolKind::Brush | ToolKind::Line);
     let idle = state.session.is_none() && !state.floating.as_ref().is_some_and(|f| f.doc == doc_id);
-    let disc = matches!(tool, ToolKind::Smudge | ToolKind::Blur);
     if outline && brush.size <= PIXEL_PREVIEW_MAX_SIZE {
         let at = entry.view.screen_to_doc(pos);
         let (tip, _) = state.library.resolve(brush);
         if let Some(cov) = brush.dab_coverage_with(tools::paint::mode_for(tool), tip.as_deref(), at, 1.0) {
-            if paints_fg && idle {
+            if paints_fg && idle && !brush.antialias {
                 draw_dab_preview(painter, &entry.view, &cov, crate::ui::widgets::rgba_to_color32(state.fg));
             }
-            if draw_outline_segments(painter, &entry.view, &cov.outline()) {
+            let level = if brush.antialias { cov.half_strength() } else { qsketch_core::brush::DAB_MIN_ALPHA };
+            if draw_outline_segments(painter, &entry.view, &cov.outline(level)) {
                 footprint = true;
                 outline = false;
                 // The outlined pixels are the cursor; a crosshair over a
                 // one-pixel box would only hide it.
                 cross = matches!(mode, BrushCursor::Crosshair | BrushCursor::Both);
-                // The footprint says which pixels are reached, not how hard:
-                // a soft tip keeps its hardness ring.
-                if (brush.is_round() || disc) && brush.hardness < 0.999 && r >= 3.0 {
-                    let inner = r * brush.hardness.max(0.05);
-                    painter.circle_stroke(pos, inner, Stroke::new(1.0, Color32::from_white_alpha(90)));
-                }
             }
         }
     }
@@ -1294,10 +1291,6 @@ fn draw_brush_cursor(
         } else {
             painter.circle_stroke(pos, r, Stroke::new(2.0, Color32::from_black_alpha(140)));
             painter.circle_stroke(pos, r, Stroke::new(1.0, Color32::from_white_alpha(220)));
-            if brush.is_round() && brush.hardness < 0.999 {
-                let inner = r * brush.hardness.max(0.05);
-                painter.circle_stroke(pos, inner, Stroke::new(1.0, Color32::from_white_alpha(90)));
-            }
         }
     }
     if cross {

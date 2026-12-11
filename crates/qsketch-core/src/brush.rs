@@ -534,6 +534,15 @@ impl BrushSettings {
     /// the mark (soft rim included) before it is made. `None` in the cases
     /// [`Self::dab_spans`] declines.
     pub fn dab_coverage(&self, center: Pt, pressure: f32) -> Option<DabCoverage> {
+        let jittered = self.scattering
+            || (self.shape_dynamics
+                && (self.size_jitter > 0.0
+                    || self.angle_jitter > 0.0
+                    || self.roundness_jitter > 0.0
+                    || self.angle_control != AngleControl::Off));
+        if jittered {
+            return None;
+        }
         self.dab_coverage_with(PaintMode::Paint, None, center, pressure)
     }
 
@@ -547,6 +556,11 @@ impl BrushSettings {
     /// A sampled tip is read the way the rasterizer reads it, hard-edged
     /// unless anti-aliased; the grain texture is left out, and so is the
     /// faint haze of a soft image (see [`TIP_FAINT`]), which is not shape.
+    ///
+    /// A brush that scatters its dabs or jitters their size, angle or
+    /// roundness reports the dab it starts from: the tip at its set size and
+    /// angle, at `center`. No single dab will land exactly so, but it is the
+    /// shape the brush is made of.
     pub fn dab_coverage_with(
         &self,
         mode: PaintMode,
@@ -555,17 +569,7 @@ impl BrushSettings {
         pressure: f32,
     ) -> Option<DabCoverage> {
         let disc = matches!(mode, PaintMode::Smudge | PaintMode::Blur);
-        let jittered = !disc
-            && (self.scattering
-                || (self.shape_dynamics
-                    && (self.size_jitter > 0.0
-                        || self.angle_jitter > 0.0
-                        || self.roundness_jitter > 0.0
-                        || self.angle_control != AngleControl::Off)));
         let tip = if disc || self.is_round() { None } else { Some(tip?) };
-        if jittered {
-            return None;
-        }
         let r = self.dab_radius(pressure);
         // Only the analytic dab lands on whole pixels, and not under Smudge or Blur.
         let center = if self.antialias || disc || tip.is_some() { center } else { pixel_snap(center, r) };
@@ -648,15 +652,27 @@ pub struct DabCoverage {
 }
 
 impl DabCoverage {
+    /// Half of the strongest ink in the dab: where a soft or anti-aliased
+    /// dab reads as ending. The faint rim beyond it is reached but hardly
+    /// marked, and an outline that took it in would look a size too big.
+    pub fn half_strength(&self) -> f32 {
+        self.alpha.iter().copied().fold(0.0, f32::max) * 0.5
+    }
+
     /// The pixel-boundary segments (document space) around the marked pixels,
     /// every run of edges in one segment. Unlike [`Spans`] this follows any
     /// shape: a tip with holes, several islands, a notch in one row.
-    pub fn outline(&self) -> Vec<[Pt; 2]> {
+    ///
+    /// A pixel is marked from `level` up. [`DAB_MIN_ALPHA`] takes every pixel
+    /// the dab reaches; [`Self::half_strength`] is the edge a soft dab is
+    /// seen to have.
+    pub fn outline(&self, level: f32) -> Vec<[Pt; 2]> {
         let (w, h) = (self.rect.w.max(0) as usize, self.rect.h.max(0) as usize);
         if w == 0 || h == 0 || self.alpha.len() < w * h {
             return Vec::new();
         }
-        let on = |x: usize, y: usize| self.alpha[y * w + x] >= DAB_MIN_ALPHA;
+        let level = level.max(DAB_MIN_ALPHA);
+        let on = |x: usize, y: usize| self.alpha[y * w + x] >= level;
         let (ox, oy) = (self.rect.x as f32, self.rect.y as f32);
         let mut out = Vec::new();
         // Edges between row y-1 and row y, for each line y = 0..=h.
@@ -2122,9 +2138,32 @@ mod tests {
     fn a_sampled_tip_without_its_image_has_no_footprint() {
         let s = BrushSettings { tip: "corner".into(), ..Default::default() };
         assert!(s.dab_coverage_with(PaintMode::Paint, None, Pt::new(20.0, 20.0), 1.0).is_none());
-        // Jittered placement is still unpredictable with the image in hand.
+        // A scattering brush still shows the dab it is made of.
         let scattered = BrushSettings { scattering: true, scatter: 2.0, tip: "corner".into(), ..Default::default() };
-        assert!(scattered.dab_coverage_with(PaintMode::Paint, Some(&corner_tip()), Pt::new(20.0, 20.0), 1.0).is_none());
+        let plain = BrushSettings { tip: "corner".into(), ..Default::default() };
+        let at = Pt::new(20.0, 20.0);
+        let cov = scattered.dab_coverage_with(PaintMode::Paint, Some(&corner_tip()), at, 1.0);
+        assert!(cov.is_some());
+        assert_eq!(cov, plain.dab_coverage_with(PaintMode::Paint, Some(&corner_tip()), at, 1.0));
+    }
+
+    /// The half-strength outline of a soft dab sits inside its reach, and a
+    /// hard dab has just the one edge.
+    #[test]
+    fn half_strength_outline_is_the_visible_edge() {
+        let extent = |segs: &[[Pt; 2]]| {
+            let xs = segs.iter().flat_map(|s| [s[0].x, s[1].x]);
+            xs.clone().fold(f32::MIN, f32::max) - xs.fold(f32::MAX, f32::min)
+        };
+        let at = Pt::new(40.0, 40.0);
+        let soft = BrushSettings { size: 24.0, hardness: 0.0, antialias: true, ..Default::default() };
+        let cov = soft.dab_coverage(at, 1.0).unwrap();
+        let (reach, seen) = (extent(&cov.outline(DAB_MIN_ALPHA)), extent(&cov.outline(cov.half_strength())));
+        assert!(seen < reach - 6.0, "seen {seen} reach {reach}");
+        assert!((seen - 12.0).abs() <= 2.0, "a hardness-0 dab is at half strength half way out: {seen}");
+        let hard = BrushSettings { size: 7.0, antialias: false, ..Default::default() };
+        let cov = hard.dab_coverage(at, 1.0).unwrap();
+        assert_eq!(cov.outline(DAB_MIN_ALPHA), cov.outline(cov.half_strength()));
     }
 
     /// Smudge and Blur stamp a plain disc: the tip, angle and squash are not
@@ -2166,21 +2205,21 @@ mod tests {
         let length =
             |segs: &[[Pt; 2]]| -> f32 { segs.iter().map(|[a, b]| (b.x - a.x).abs() + (b.y - a.y).abs()).sum() };
         // One pixel: four unit edges.
-        let one = cov(3, 3, &[(1, 1)]).outline();
+        let one = cov(3, 3, &[(1, 1)]).outline(DAB_MIN_ALPHA);
         assert_eq!(one.len(), 4);
         assert_eq!(length(&one), 4.0);
         // A 2 x 2 block is a square of side 2: four segments, perimeter 8.
-        let block = cov(4, 4, &[(1, 1), (2, 1), (1, 2), (2, 2)]).outline();
+        let block = cov(4, 4, &[(1, 1), (2, 1), (1, 2), (2, 2)]).outline(DAB_MIN_ALPHA);
         assert_eq!(block.len(), 4, "runs of edges merge: {block:?}");
         assert_eq!(length(&block), 8.0);
         // A ring has a hole: outer 3 x 3 square (12) plus the center pixel's (4).
         let ring: Vec<(i32, i32)> = (0..3).flat_map(|y| (0..3).map(move |x| (x, y))).filter(|&p| p != (1, 1)).collect();
-        assert_eq!(length(&cov(3, 3, &ring).outline()), 16.0);
+        assert_eq!(length(&cov(3, 3, &ring).outline(DAB_MIN_ALPHA)), 16.0);
         // Two islands outline separately, and document space is the rect's.
-        let two = cov(5, 1, &[(0, 0), (4, 0)]).outline();
+        let two = cov(5, 1, &[(0, 0), (4, 0)]).outline(DAB_MIN_ALPHA);
         assert_eq!(length(&two), 8.0);
         assert!(two.iter().all(|[a, b]| a.x >= 10.0 && b.x <= 15.0 && a.y >= 20.0 && b.y <= 21.0));
-        assert!(cov(2, 2, &[]).outline().is_empty());
+        assert!(cov(2, 2, &[]).outline(DAB_MIN_ALPHA).is_empty());
     }
 
     /// The clone stamp paints what sits at the source offset, transparency
