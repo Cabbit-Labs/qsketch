@@ -13,6 +13,8 @@ All notable changes to qSketch are documented in this file.
 - The cursor's outline is one thin line with no second line under it: white
   over dark paint, dark over light, pixel edge by pixel edge, so it reads on
   any picture.
+- A brush that scatters also shows a dashed ring around the pointer: how far
+  its dabs can land.
 - A soft or anti-aliased brush is outlined where it is down to half strength,
   the edge it is seen to have, instead of every pixel it faintly reaches. The
   second, inner hardness ring is gone.

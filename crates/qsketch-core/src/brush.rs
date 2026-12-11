@@ -623,6 +623,20 @@ impl BrushSettings {
         Some(DabCoverage { rect: bounds, alpha: out })
     }
 
+    /// How far from the pointer a scattering brush can put ink, in document
+    /// pixels: the farthest a dab's center is thrown plus the dab's own
+    /// radius. `None` for a brush that does not scatter.
+    pub fn scatter_reach(&self) -> Option<f32> {
+        if !self.scattering || self.scatter <= 0.0 {
+            return None;
+        }
+        let r = self.dab_radius(1.0);
+        // Thrown along the stroke as well as across it, a dab can land on
+        // the diagonal of the two.
+        let diagonal = if self.scatter_both_axes { std::f32::consts::SQRT_2 } else { 1.0 };
+        Some(self.scatter * r * 2.0 * diagonal + r)
+    }
+
     /// Whether any randomized feature is active (the preview needs a stable seed).
     pub fn is_randomized(&self) -> bool {
         (self.shape_dynamics && (self.size_jitter > 0.0 || self.angle_jitter > 0.0 || self.roundness_jitter > 0.0))
@@ -2191,6 +2205,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Every scattered dab stays inside the reach the cursor rings.
+    #[test]
+    fn scattered_ink_stays_within_the_reach() {
+        let l = Layer::new(1, "l", 400, 400);
+        let mut raster = l.raster.clone();
+        let s = BrushSettings {
+            size: 20.0,
+            pressure_size: false,
+            scattering: true,
+            scatter: 1.5,
+            scatter_count: 4,
+            scatter_both_axes: true,
+            ..Default::default()
+        };
+        assert!(BrushSettings::default().scatter_reach().is_none());
+        let reach = s.scatter_reach().unwrap();
+        assert!((reach - (30.0 * std::f32::consts::SQRT_2 + 10.0)).abs() < 1e-3);
+        let at = Pt::new(200.0, 200.0);
+        let mut e = StrokeEngine::new(s, PaintMode::Paint, Rgba8::BLACK, &l, None);
+        for _ in 0..40 {
+            e.extend(&mut raster, StrokeSample { pos: at, pressure: 1.0 });
+        }
+        e.finish(&mut raster);
+        let mut far: f32 = 0.0;
+        for y in 0..400 {
+            for x in 0..400 {
+                if raster.get_pixel(x, y).a > 0 {
+                    far = far.max(((x as f32 + 0.5 - at.x).powi(2) + (y as f32 + 0.5 - at.y).powi(2)).sqrt());
+                }
+            }
+        }
+        assert!(far > 12.0, "the dabs were thrown: {far}");
+        assert!(far <= reach + 1.5, "ink at {far}, reach {reach}");
     }
 
     #[test]

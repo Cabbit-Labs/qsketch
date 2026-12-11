@@ -1300,6 +1300,22 @@ fn draw_brush_cursor(
         let at = entry.view.screen_to_doc(pos);
         contrast_stroke(shown_luma(&entry.doc.composite, at.x.floor() as i32, at.y.floor() as i32))
     };
+    // A scattering brush throws its dabs around the pointer: besides the tip
+    // it is made of, ring how far they can land. Dashed, so it is not taken
+    // for the tip's own outline. Smudge and Blur do not scatter.
+    let ringed =
+        matches!(mode, BrushCursor::Outline | BrushCursor::Both) && !matches!(tool, ToolKind::Smudge | ToolKind::Blur);
+    if let Some(reach) = brush.scatter_reach().filter(|_| ringed) {
+        let at = entry.view.screen_to_doc(pos);
+        let n = 96;
+        let pts: Vec<Pos2> = (0..=n)
+            .map(|i| {
+                let t = i as f32 / n as f32 * std::f32::consts::TAU;
+                entry.view.doc_to_screen(Pt::new(at.x + reach * t.cos(), at.y + reach * t.sin()))
+            })
+            .collect();
+        painter.extend(egui::Shape::dashed_line(&pts, ring, 5.0, 4.0));
+    }
     if outline && r >= 3.0 && (entry.view.aspect - 1.0).abs() > 1e-3 {
         // Non-square pixels: trace the tip in document space and map it
         // through the view, which stretches it like the canvas.
