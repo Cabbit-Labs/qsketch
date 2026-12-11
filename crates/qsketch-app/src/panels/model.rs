@@ -725,10 +725,11 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) {
     };
 
     // A wide, short panel (a window tiled to half a screen) puts the controls in a scrolling column beside the view;
-    // stacked above it they would leave the view a strip.
+    // stacked above it they would leave the view a strip. The column stays narrow (its rows wrap and it scrolls),
+    // so the view gets most of the panel.
     let (width, height) = (ui.available_width(), ui.available_height());
     if width > height * 1.4 && width > 400.0 {
-        let column = (width * 0.5).clamp(240.0, 480.0);
+        let column = (width * 0.36).clamp(240.0, 340.0);
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(egui::vec2(column, height), egui::Layout::top_down(egui::Align::LEFT), |ui| {
                 egui::ScrollArea::vertical().id_salt("model_controls").auto_shrink([false, false]).show(ui, |ui| {

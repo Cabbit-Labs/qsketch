@@ -2,6 +2,12 @@
 
 All notable changes to qSketch are documented in this file.
 
+## Unreleased
+
+- Model panel: in a wide, short panel the controls column beside the 3D view
+  is narrower (about a third of the panel, at most 340 points, instead of
+  half), so the model gets most of the panel.
+
 ## 0.76.1 — 2026-12-11
 
 - Picking a brush preset for the Pencil or the Eraser no longer switches their
