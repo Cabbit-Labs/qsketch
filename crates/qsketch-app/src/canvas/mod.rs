@@ -975,16 +975,15 @@ pub(crate) fn draw_pixel_preview(
     draw_outline_segments(painter, view, &segs)
 }
 
-/// Stroke document-space boundary segments (black under white, so it reads on
-/// any ink). Returns whether there was anything to draw.
+/// Stroke document-space boundary segments in one thin white line. Returns
+/// whether there was anything to draw.
 fn draw_outline_segments(painter: &egui::Painter, view: &view::CanvasView, segs: &[[Pt; 2]]) -> bool {
     if segs.is_empty() {
         return false;
     }
-    for (width, color) in [(2.0, Color32::from_black_alpha(140)), (1.0, Color32::from_white_alpha(220))] {
-        for seg in segs {
-            painter.line_segment([view.doc_to_screen(seg[0]), view.doc_to_screen(seg[1])], Stroke::new(width, color));
-        }
+    let stroke = Stroke::new(1.0, Color32::from_white_alpha(220));
+    for seg in segs {
+        painter.line_segment([view.doc_to_screen(seg[0]), view.doc_to_screen(seg[1])], stroke);
     }
     true
 }
@@ -1194,7 +1193,6 @@ fn draw_pixel_cursor(
         .iter()
         .map(|&(cx, cy)| view.doc_to_screen(Pt::new(cx, cy)))
         .collect();
-    painter.add(egui::Shape::closed_line(corners.clone(), Stroke::new(2.0, Color32::from_black_alpha(150))));
     painter.add(egui::Shape::closed_line(corners, Stroke::new(1.0, Color32::from_white_alpha(230))));
 }
 
@@ -1268,7 +1266,6 @@ fn draw_brush_cursor(
                 entry.view.doc_to_screen(qsketch_core::Pt::new(at.x + x * c - y * s, at.y + x * s + y * c))
             })
             .collect();
-        painter.add(egui::Shape::line(pts.clone(), Stroke::new(2.0, Color32::from_black_alpha(140))));
         painter.add(egui::Shape::line(pts, Stroke::new(1.0, Color32::from_white_alpha(220))));
         outline = false;
     }
@@ -1286,10 +1283,8 @@ fn draw_brush_cursor(
                     Pos2::new(pos.x + x * c - y * s, pos.y + x * s + y * c)
                 })
                 .collect();
-            painter.add(egui::Shape::line(pts.clone(), Stroke::new(2.0, Color32::from_black_alpha(140))));
             painter.add(egui::Shape::line(pts, Stroke::new(1.0, Color32::from_white_alpha(220))));
         } else {
-            painter.circle_stroke(pos, r, Stroke::new(2.0, Color32::from_black_alpha(140)));
             painter.circle_stroke(pos, r, Stroke::new(1.0, Color32::from_white_alpha(220)));
         }
     }
