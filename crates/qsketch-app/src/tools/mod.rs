@@ -847,7 +847,13 @@ pub fn draw_overlay(state: &AppState, doc_id: DocId, painter: &egui::Painter) {
                         let mut drawn = false;
                         if brush.size <= crate::canvas::PIXEL_PREVIEW_MAX_SIZE {
                             if let Some(spans) = brush.line_spans(*start, end, 1.0) {
-                                drawn = crate::canvas::draw_pixel_preview(painter, view, &spans, Some(fill));
+                                drawn = crate::canvas::draw_pixel_preview(
+                                    painter,
+                                    view,
+                                    &entry.doc.composite,
+                                    &spans,
+                                    Some(fill),
+                                );
                             }
                         }
                         if !drawn {

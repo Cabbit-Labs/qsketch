@@ -951,6 +951,7 @@ pub(crate) const PIXEL_PREVIEW_MAX_SIZE: f32 = 256.0;
 pub(crate) fn draw_pixel_preview(
     painter: &egui::Painter,
     view: &view::CanvasView,
+    comp: &qsketch_core::Composite,
     spans: &qsketch_core::shape::Spans,
     fill: Option<Color32>,
 ) -> bool {
@@ -972,18 +973,60 @@ pub(crate) fn draw_pixel_preview(
             painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
         }
     }
-    draw_outline_segments(painter, view, &segs)
+    draw_outline_segments(painter, view, comp, &segs)
 }
 
-/// Stroke document-space boundary segments in one thin white line. Returns
+/// How light the canvas shows at a document pixel, `0..=1`: the picture over
+/// the transparency checker inside the document, the dark workspace outside.
+fn shown_luma(comp: &qsketch_core::Composite, x: i32, y: i32) -> f32 {
+    if x < 0 || y < 0 || x >= comp.width() as i32 || y >= comp.height() as i32 {
+        return 0.15;
+    }
+    let [r, g, b, a] = comp.get_premul(x, y).map(|v| v as f32 / 255.0);
+    0.2126 * r + 0.7152 * g + 0.0722 * b + (1.0 - a) * 0.9
+}
+
+/// The cursor's line color over a canvas this light: white on dark paint,
+/// near-black on light, so one thin line reads on anything.
+fn contrast_stroke(luma: f32) -> Stroke {
+    let color = if luma > 0.55 { Color32::from_black_alpha(220) } else { Color32::from_white_alpha(220) };
+    Stroke::new(1.0, color)
+}
+
+/// Stroke document-space pixel-boundary segments in one thin line, each
+/// pixel edge light or dark against the two pixels it runs between. Returns
 /// whether there was anything to draw.
-fn draw_outline_segments(painter: &egui::Painter, view: &view::CanvasView, segs: &[[Pt; 2]]) -> bool {
+fn draw_outline_segments(
+    painter: &egui::Painter,
+    view: &view::CanvasView,
+    comp: &qsketch_core::Composite,
+    segs: &[[Pt; 2]],
+) -> bool {
     if segs.is_empty() {
         return false;
     }
-    let stroke = Stroke::new(1.0, Color32::from_white_alpha(220));
     for seg in segs {
-        painter.line_segment([view.doc_to_screen(seg[0]), view.doc_to_screen(seg[1])], stroke);
+        let (a, b) = (seg[0], seg[1]);
+        let horizontal = a.y == b.y;
+        let (lo, hi) = if horizontal { (a.x.min(b.x), a.x.max(b.x)) } else { (a.y.min(b.y), a.y.max(b.y)) };
+        let (lo, hi) = (lo.round() as i32, hi.round() as i32);
+        let at = |t: i32| if horizontal { Pt::new(t as f32, a.y) } else { Pt::new(a.x, t as f32) };
+        let dark_line = |t: i32| {
+            let (x, y) = if horizontal { (t, a.y.round() as i32) } else { (a.x.round() as i32, t) };
+            let other = if horizontal { shown_luma(comp, x, y - 1) } else { shown_luma(comp, x - 1, y) };
+            (shown_luma(comp, x, y) + other) * 0.5
+        };
+        // Runs of edges that take the same color go out as one line.
+        let mut start = lo;
+        while start < hi {
+            let stroke = contrast_stroke(dark_line(start));
+            let mut end = start + 1;
+            while end < hi && contrast_stroke(dark_line(end)) == stroke {
+                end += 1;
+            }
+            painter.line_segment([view.doc_to_screen(at(start)), view.doc_to_screen(at(end))], stroke);
+            start = end;
+        }
     }
     true
 }
@@ -1099,7 +1142,7 @@ fn draw_shape_cursor(
     let block = qsketch_core::shape::Spans { y0: y, rows: vec![(x, x + t); t as usize] };
     let empty = qsketch_core::shape::Spans { y0: y, rows: Vec::new() };
     fill_spans(painter, &entry.view, &block, &empty, crate::ui::widgets::rgba_to_color32(state.fg));
-    draw_pixel_preview(painter, &entry.view, &block, None)
+    draw_pixel_preview(painter, &entry.view, &entry.doc.composite, &block, None)
 }
 
 /// Aseprite-style Shift preview: with Shift held, a stroke tool shows the
@@ -1137,7 +1180,7 @@ fn draw_shift_line_preview(
                 let c = crate::ui::widgets::rgba_to_color32(state.fg);
                 c.gamma_multiply((brush.opacity * brush.flow).clamp(0.0, 1.0))
             });
-            if draw_pixel_preview(painter, view, &spans, fill) {
+            if draw_pixel_preview(painter, view, &entry.doc.composite, &spans, fill) {
                 return;
             }
         }
@@ -1193,7 +1236,8 @@ fn draw_pixel_cursor(
         .iter()
         .map(|&(cx, cy)| view.doc_to_screen(Pt::new(cx, cy)))
         .collect();
-    painter.add(egui::Shape::closed_line(corners, Stroke::new(1.0, Color32::from_white_alpha(230))));
+    let stroke = contrast_stroke(shown_luma(&entry.doc.composite, x as i32, y as i32));
+    painter.add(egui::Shape::closed_line(corners, stroke));
 }
 
 /// The brush cursor: the tip's outline, and for the tools that lay down the
@@ -1242,7 +1286,7 @@ fn draw_brush_cursor(
                 draw_dab_preview(painter, &entry.view, &cov, crate::ui::widgets::rgba_to_color32(state.fg));
             }
             let level = if brush.antialias { cov.half_strength() } else { qsketch_core::brush::DAB_MIN_ALPHA };
-            if draw_outline_segments(painter, &entry.view, &cov.outline(level)) {
+            if draw_outline_segments(painter, &entry.view, &entry.doc.composite, &cov.outline(level)) {
                 footprint = true;
                 outline = false;
                 // The outlined pixels are the cursor; a crosshair over a
@@ -1251,6 +1295,11 @@ fn draw_brush_cursor(
             }
         }
     }
+    // The smooth fallback ring is one color, set against the pixel under the pointer.
+    let ring = {
+        let at = entry.view.screen_to_doc(pos);
+        contrast_stroke(shown_luma(&entry.doc.composite, at.x.floor() as i32, at.y.floor() as i32))
+    };
     if outline && r >= 3.0 && (entry.view.aspect - 1.0).abs() > 1e-3 {
         // Non-square pixels: trace the tip in document space and map it
         // through the view, which stretches it like the canvas.
@@ -1266,7 +1315,7 @@ fn draw_brush_cursor(
                 entry.view.doc_to_screen(qsketch_core::Pt::new(at.x + x * c - y * s, at.y + x * s + y * c))
             })
             .collect();
-        painter.add(egui::Shape::line(pts, Stroke::new(1.0, Color32::from_white_alpha(220))));
+        painter.add(egui::Shape::line(pts, ring));
         outline = false;
     }
     if outline && r >= 3.0 {
@@ -1283,9 +1332,9 @@ fn draw_brush_cursor(
                     Pos2::new(pos.x + x * c - y * s, pos.y + x * s + y * c)
                 })
                 .collect();
-            painter.add(egui::Shape::line(pts, Stroke::new(1.0, Color32::from_white_alpha(220))));
+            painter.add(egui::Shape::line(pts, ring));
         } else {
-            painter.circle_stroke(pos, r, Stroke::new(1.0, Color32::from_white_alpha(220)));
+            painter.circle_stroke(pos, r, ring);
         }
     }
     if cross {

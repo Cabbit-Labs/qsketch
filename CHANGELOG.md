@@ -10,6 +10,9 @@ All notable changes to qSketch are documented in this file.
   all; Smudge, Blur, Clone and the selection brush outline their pixels too,
   and the outline stays up while a stroke is under way. A brush that scatters
   or jitters shows the tip it is made of, at its set size and angle.
+- The cursor's outline is one thin line with no second line under it: white
+  over dark paint, dark over light, pixel edge by pixel edge, so it reads on
+  any picture.
 - A soft or anti-aliased brush is outlined where it is down to half strength,
   the edge it is seen to have, instead of every pixel it faintly reaches. The
   second, inner hardness ring is gone.
