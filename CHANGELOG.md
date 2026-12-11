@@ -2,7 +2,7 @@
 
 All notable changes to qSketch are documented in this file.
 
-## Unreleased
+## 0.77.0 — 2026-12-11
 
 - The Model tab is now only the 3D view. Its controls (Open, Rotate, the
   texture choice, parts, colors and sections) moved to a **Model** section at
