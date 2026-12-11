@@ -2,7 +2,7 @@
 
 All notable changes to qSketch are documented in this file.
 
-## Unreleased
+## 0.76.0 — 2026-12-11
 
 - The brush cursor is one outline along the pixel grid, for every brush. A
   brush with an image tip (Chalk, Leaf, Flat Marker, one of your own) shows
