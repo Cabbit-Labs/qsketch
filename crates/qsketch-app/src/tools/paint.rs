@@ -147,15 +147,27 @@ impl Stabilizer {
     }
 }
 
-fn brush_for(state: &AppState, tool: ToolKind) -> (BrushSettings, PaintMode, Rgba8) {
+/// How a brush tool lays its dab down (the cursor previews the same one).
+pub(crate) fn mode_for(tool: ToolKind) -> PaintMode {
     match tool {
-        ToolKind::Pencil => (state.pencil.clone(), PaintMode::Paint, state.fg),
-        ToolKind::Eraser => (state.eraser.clone(), PaintMode::Erase, state.bg),
-        ToolKind::SelectBrush => (state.select_brush.clone(), PaintMode::Paint, Rgba8::WHITE),
-        ToolKind::Smudge => (state.smudge.clone(), PaintMode::Smudge, state.fg),
-        ToolKind::Blur => (state.blur.clone(), PaintMode::Blur, state.fg),
-        ToolKind::Clone => (state.clone.clone(), PaintMode::Clone, state.fg),
-        _ => (state.brush.clone(), PaintMode::Paint, state.fg),
+        ToolKind::Eraser => PaintMode::Erase,
+        ToolKind::Smudge => PaintMode::Smudge,
+        ToolKind::Blur => PaintMode::Blur,
+        ToolKind::Clone => PaintMode::Clone,
+        _ => PaintMode::Paint,
+    }
+}
+
+fn brush_for(state: &AppState, tool: ToolKind) -> (BrushSettings, PaintMode, Rgba8) {
+    let mode = mode_for(tool);
+    match tool {
+        ToolKind::Pencil => (state.pencil.clone(), mode, state.fg),
+        ToolKind::Eraser => (state.eraser.clone(), mode, state.bg),
+        ToolKind::SelectBrush => (state.select_brush.clone(), mode, Rgba8::WHITE),
+        ToolKind::Smudge => (state.smudge.clone(), mode, state.fg),
+        ToolKind::Blur => (state.blur.clone(), mode, state.fg),
+        ToolKind::Clone => (state.clone.clone(), mode, state.fg),
+        _ => (state.brush.clone(), mode, state.fg),
     }
 }
 

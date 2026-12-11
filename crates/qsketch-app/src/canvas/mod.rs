@@ -972,8 +972,17 @@ pub(crate) fn draw_pixel_preview(
             painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
         }
     }
+    draw_outline_segments(painter, view, &segs)
+}
+
+/// Stroke document-space boundary segments (black under white, so it reads on
+/// any ink). Returns whether there was anything to draw.
+fn draw_outline_segments(painter: &egui::Painter, view: &view::CanvasView, segs: &[[Pt; 2]]) -> bool {
+    if segs.is_empty() {
+        return false;
+    }
     for (width, color) in [(2.0, Color32::from_black_alpha(140)), (1.0, Color32::from_white_alpha(220))] {
-        for seg in &segs {
+        for seg in segs {
             painter.line_segment([view.doc_to_screen(seg[0]), view.doc_to_screen(seg[1])], Stroke::new(width, color));
         }
     }
@@ -1213,24 +1222,26 @@ fn draw_brush_cursor(
     let r = brush.size / 2.0 * entry.view.zoom;
     let mut outline = matches!(mode, BrushCursor::Outline | BrushCursor::Both);
     let mut cross = matches!(mode, BrushCursor::Crosshair | BrushCursor::Both) || r < 3.0;
-    // A pencil press lands on whole pixels, so show those instead of a ring
-    // that runs between them. The eraser does the same: it is a pencil that
-    // takes ink away, and it has to line up with the one that put it there.
-    // Tools that paint the foreground color show their ink, each pixel as
-    // strong as the dab lays it; the eraser has nothing to show but the
-    // hole, so it keeps to the outline. Only while no stroke is under way
-    // (and nothing floats over the canvas): the canvas shows the real ink then.
+    // A press lands on whole pixels, so show those instead of a ring that
+    // runs between them: the exact pixels this tool would mark with this tip
+    // (an image tip's own shape, the plain disc of Smudge and Blur), whatever
+    // the view's turn or stretch. The eraser does the same: it has to line up
+    // with the pencil that put the ink there. Tools that paint the foreground
+    // color also show their ink, each pixel as strong as the dab lays it; the
+    // eraser has nothing to show but the hole, so it keeps to the outline.
+    // The ink goes only while no stroke is under way (and nothing floats over
+    // the canvas): the canvas shows the real ink then.
     let paints_fg = matches!(tool, ToolKind::Pencil | ToolKind::Brush | ToolKind::Line);
     let idle = state.session.is_none() && !state.floating.as_ref().is_some_and(|f| f.doc == doc_id);
-    if outline && (paints_fg || tool == ToolKind::Eraser) && idle && brush.size <= PIXEL_PREVIEW_MAX_SIZE {
+    let disc = matches!(tool, ToolKind::Smudge | ToolKind::Blur);
+    if outline && brush.size <= PIXEL_PREVIEW_MAX_SIZE {
         let at = entry.view.screen_to_doc(pos);
-        if let Some(spans) = brush.dab_spans(at, 1.0) {
-            if paints_fg {
-                if let Some(cov) = brush.dab_coverage(at, 1.0) {
-                    draw_dab_preview(painter, &entry.view, &cov, crate::ui::widgets::rgba_to_color32(state.fg));
-                }
+        let (tip, _) = state.library.resolve(brush);
+        if let Some(cov) = brush.dab_coverage_with(tools::paint::mode_for(tool), tip.as_deref(), at, 1.0) {
+            if paints_fg && idle {
+                draw_dab_preview(painter, &entry.view, &cov, crate::ui::widgets::rgba_to_color32(state.fg));
             }
-            if draw_pixel_preview(painter, &entry.view, &spans, None) {
+            if draw_outline_segments(painter, &entry.view, &cov.outline()) {
                 footprint = true;
                 outline = false;
                 // The outlined pixels are the cursor; a crosshair over a
@@ -1238,7 +1249,7 @@ fn draw_brush_cursor(
                 cross = matches!(mode, BrushCursor::Crosshair | BrushCursor::Both);
                 // The footprint says which pixels are reached, not how hard:
                 // a soft tip keeps its hardness ring.
-                if brush.is_round() && brush.hardness < 0.999 && r >= 3.0 {
+                if (brush.is_round() || disc) && brush.hardness < 0.999 && r >= 3.0 {
                     let inner = r * brush.hardness.max(0.05);
                     painter.circle_stroke(pos, inner, Stroke::new(1.0, Color32::from_white_alpha(90)));
                 }

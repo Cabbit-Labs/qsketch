@@ -534,17 +534,41 @@ impl BrushSettings {
     /// the mark (soft rim included) before it is made. `None` in the cases
     /// [`Self::dab_spans`] declines.
     pub fn dab_coverage(&self, center: Pt, pressure: f32) -> Option<DabCoverage> {
-        let jittered = self.scattering
-            || (self.shape_dynamics
-                && (self.size_jitter > 0.0
-                    || self.angle_jitter > 0.0
-                    || self.roundness_jitter > 0.0
-                    || self.angle_control != AngleControl::Off));
-        if !self.is_round() || jittered {
+        self.dab_coverage_with(PaintMode::Paint, None, center, pressure)
+    }
+
+    /// [`Self::dab_coverage`] for any stroke mode and tip image: what a press
+    /// of that tool would mark. `tip` is the image the stroke engine would be
+    /// given (`None` for the analytic round dab); a brush that names an image
+    /// tip but is not handed one has no shape to show. Smudge and Blur always
+    /// work with a plain disc of the brush's size and hardness, whatever tip,
+    /// angle or roundness it holds, so that is what they report.
+    ///
+    /// A sampled tip is read the way the rasterizer reads it, hard-edged
+    /// unless anti-aliased; the grain texture is left out, and so is the
+    /// faint haze of a soft image (see [`TIP_FAINT`]), which is not shape.
+    pub fn dab_coverage_with(
+        &self,
+        mode: PaintMode,
+        tip: Option<&TipImage>,
+        center: Pt,
+        pressure: f32,
+    ) -> Option<DabCoverage> {
+        let disc = matches!(mode, PaintMode::Smudge | PaintMode::Blur);
+        let jittered = !disc
+            && (self.scattering
+                || (self.shape_dynamics
+                    && (self.size_jitter > 0.0
+                        || self.angle_jitter > 0.0
+                        || self.roundness_jitter > 0.0
+                        || self.angle_control != AngleControl::Off)));
+        let tip = if disc || self.is_round() { None } else { Some(tip?) };
+        if jittered {
             return None;
         }
         let r = self.dab_radius(pressure);
-        let center = if self.antialias { center } else { pixel_snap(center, r) };
+        // Only the analytic dab lands on whole pixels, and not under Smudge or Blur.
+        let center = if self.antialias || disc || tip.is_some() { center } else { pixel_snap(center, r) };
         let alpha = (if self.pressure_opacity { self.flow * pressure } else { self.flow }) * self.opacity;
         // Same bounds the rasterizer walks: rotating an r × r·roundness
         // ellipse keeps it inside r, and the anti-aliased rim adds a pixel.
@@ -554,10 +578,17 @@ impl BrushSettings {
             return None;
         }
         // The user angle is counter-clockwise on screen; raster y points down.
-        let (sin, cos) = (-self.angle.to_radians()).sin_cos();
-        let fx = if self.flip_x { -1.0 } else { 1.0 };
-        let fy = if self.flip_y { -1.0 } else { 1.0 };
-        let inv_round = 1.0 / self.roundness.clamp(0.01, 1.0);
+        let (sin, cos) = if disc { (0.0, 1.0) } else { (-self.angle.to_radians()).sin_cos() };
+        let (fx, fy) = if disc {
+            (1.0, 1.0)
+        } else {
+            (if self.flip_x { -1.0 } else { 1.0 }, if self.flip_y { -1.0 } else { 1.0 })
+        };
+        let inv_round = if disc { 1.0 } else { 1.0 / self.roundness.clamp(0.01, 1.0) };
+        let lod = match tip {
+            Some(t) if self.antialias => t.lod_for_radius(r),
+            _ => 0.0,
+        };
         let mut out = Vec::with_capacity((bounds.w * bounds.h) as usize);
         for y in bounds.y..bounds.bottom() {
             let py = y as f32 + 0.5 - center.y;
@@ -565,7 +596,23 @@ impl BrushSettings {
                 let px = x as f32 + 0.5 - center.x;
                 let lx = (px * cos + py * sin) * fx;
                 let ly = (-px * sin + py * cos) * inv_round * fy;
-                let fall = falloff((lx * lx + ly * ly).sqrt(), r, self.hardness, self.antialias, self.edge_feather);
+                let fall = match tip {
+                    None => falloff((lx * lx + ly * ly).sqrt(), r, self.hardness, self.antialias, self.edge_feather),
+                    Some(t) => {
+                        let v = t.sample_tip_lod(lx / r, ly / r, lod);
+                        if !self.antialias {
+                            if v >= 0.5 {
+                                1.0
+                            } else {
+                                0.0
+                            }
+                        } else if v < TIP_FAINT {
+                            0.0
+                        } else {
+                            v
+                        }
+                    }
+                };
                 out.push(fall * alpha);
             }
         }
@@ -588,12 +635,62 @@ impl BrushSettings {
 /// reaches zero.
 pub const DAB_MIN_ALPHA: f32 = 0.5 / 255.0;
 
+/// Below this a sampled tip is haze, not shape: a cursor outline that
+/// followed every faint speck of a soft image would wrap the whole square.
+pub const TIP_FAINT: f32 = 0.04;
+
 /// What one dab lays down, per pixel (see [`BrushSettings::dab_coverage`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DabCoverage {
     pub rect: IRect,
     /// Row-major over `rect`, `0..=1`.
     pub alpha: Vec<f32>,
+}
+
+impl DabCoverage {
+    /// The pixel-boundary segments (document space) around the marked pixels,
+    /// every run of edges in one segment. Unlike [`Spans`] this follows any
+    /// shape: a tip with holes, several islands, a notch in one row.
+    pub fn outline(&self) -> Vec<[Pt; 2]> {
+        let (w, h) = (self.rect.w.max(0) as usize, self.rect.h.max(0) as usize);
+        if w == 0 || h == 0 || self.alpha.len() < w * h {
+            return Vec::new();
+        }
+        let on = |x: usize, y: usize| self.alpha[y * w + x] >= DAB_MIN_ALPHA;
+        let (ox, oy) = (self.rect.x as f32, self.rect.y as f32);
+        let mut out = Vec::new();
+        // Edges between row y-1 and row y, for each line y = 0..=h.
+        for y in 0..=h {
+            let mut start = None;
+            for x in 0..=w {
+                let edge = x < w && (y > 0 && on(x, y - 1)) != (y < h && on(x, y));
+                match (edge, start) {
+                    (true, None) => start = Some(x),
+                    (false, Some(x0)) => {
+                        out.push([Pt::new(ox + x0 as f32, oy + y as f32), Pt::new(ox + x as f32, oy + y as f32)]);
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Edges between column x-1 and column x, for each line x = 0..=w.
+        for x in 0..=w {
+            let mut start = None;
+            for y in 0..=h {
+                let edge = y < h && (x > 0 && on(x - 1, y)) != (x < w && on(x, y));
+                match (edge, start) {
+                    (true, None) => start = Some(y),
+                    (false, Some(y0)) => {
+                        out.push([Pt::new(ox + x as f32, oy + y0 as f32), Pt::new(ox + x as f32, oy + y as f32)]);
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1953,6 +2050,137 @@ mod tests {
         assert!(tipped.dab_spans(Pt::new(10.0, 10.0), 1.0).is_none());
         let scattered = BrushSettings { scattering: true, scatter: 2.0, ..Default::default() };
         assert!(scattered.dab_spans(Pt::new(10.0, 10.0), 1.0).is_none());
+    }
+
+    /// A tip that covers only its left half and its top rows, so a wrong
+    /// flip, angle or squash puts the preview somewhere else.
+    fn corner_tip() -> Arc<TipImage> {
+        let mut alpha = vec![0.0; 16 * 16];
+        for y in 0..6 {
+            for x in 0..16 {
+                alpha[y * 16 + x] = 1.0;
+            }
+        }
+        for y in 6..16 {
+            for x in 0..4 {
+                alpha[y * 16 + x] = 1.0;
+            }
+        }
+        Arc::new(TipImage::from_alpha("corner", 16, 16, alpha))
+    }
+
+    /// The footprint of an image tip is the set of pixels the engine paints,
+    /// whatever the tip's angle, squash and flips.
+    #[test]
+    fn image_tip_footprint_is_what_the_engine_paints() {
+        let tip = corner_tip();
+        for (angle, roundness, flip_x, flip_y) in
+            [(0.0, 1.0, false, false), (90.0, 1.0, false, false), (30.0, 0.5, true, false), (200.0, 0.7, false, true)]
+        {
+            for (ox, oy) in [(0.0, 0.0), (0.37, 0.81)] {
+                let l = layer();
+                let mut raster = l.raster.clone();
+                let s = BrushSettings {
+                    size: 31.0,
+                    flow: 1.0,
+                    opacity: 1.0,
+                    antialias: false,
+                    pressure_size: false,
+                    smoothing: 0.0,
+                    tip: "corner".into(),
+                    angle,
+                    roundness,
+                    flip_x,
+                    flip_y,
+                    ..Default::default()
+                };
+                let at = Pt::new(64.0 + ox, 64.0 + oy);
+                let cov =
+                    s.dab_coverage_with(PaintMode::Paint, Some(&tip), at, 1.0).expect("a tip with an image previews");
+                let mut e = StrokeEngine::new(s, PaintMode::Paint, Rgba8::BLACK, &l, None).with_tip(Some(tip.clone()));
+                e.extend(&mut raster, StrokeSample { pos: at, pressure: 1.0 });
+                e.finish(&mut raster);
+                let case = format!("angle {angle} roundness {roundness} flip {flip_x},{flip_y} at {ox},{oy}");
+                let marked = |x: i32, y: i32| {
+                    cov.rect.contains(x, y)
+                        && cov.alpha[((y - cov.rect.y) * cov.rect.w + (x - cov.rect.x)) as usize] > 0.0
+                };
+                let mut any = false;
+                for y in 40..90 {
+                    for x in 40..90 {
+                        let painted = raster.get_pixel(x, y).a > 0;
+                        any |= painted;
+                        assert_eq!(marked(x, y), painted, "{case}: pixel {x},{y}");
+                    }
+                }
+                assert!(any, "{case}: nothing painted");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sampled_tip_without_its_image_has_no_footprint() {
+        let s = BrushSettings { tip: "corner".into(), ..Default::default() };
+        assert!(s.dab_coverage_with(PaintMode::Paint, None, Pt::new(20.0, 20.0), 1.0).is_none());
+        // Jittered placement is still unpredictable with the image in hand.
+        let scattered = BrushSettings { scattering: true, scatter: 2.0, tip: "corner".into(), ..Default::default() };
+        assert!(scattered.dab_coverage_with(PaintMode::Paint, Some(&corner_tip()), Pt::new(20.0, 20.0), 1.0).is_none());
+    }
+
+    /// Smudge and Blur stamp a plain disc: the tip, angle and squash are not
+    /// theirs, and the center is not snapped to the pixel grid.
+    #[test]
+    fn smudge_and_blur_footprints_are_plain_discs() {
+        let s = BrushSettings {
+            size: 20.0,
+            antialias: false,
+            tip: "corner".into(),
+            roundness: 0.4,
+            angle: 70.0,
+            ..Default::default()
+        };
+        let at = Pt::new(30.3, 30.8);
+        for mode in [PaintMode::Smudge, PaintMode::Blur] {
+            let cov = s.dab_coverage_with(mode, Some(&corner_tip()), at, 1.0).unwrap();
+            for y in 15..46 {
+                for x in 15..46 {
+                    let (dx, dy) = (x as f32 + 0.5 - at.x, y as f32 + 0.5 - at.y);
+                    let inside = (dx * dx + dy * dy).sqrt() <= 10.0;
+                    let marked = cov.rect.contains(x, y)
+                        && cov.alpha[((y - cov.rect.y) * cov.rect.w + (x - cov.rect.x)) as usize] > 0.0;
+                    assert_eq!(marked, inside, "{mode:?} pixel {x},{y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn coverage_outline_follows_any_shape() {
+        let cov = |w: i32, h: i32, on: &[(i32, i32)]| {
+            let mut alpha = vec![0.0; (w * h) as usize];
+            for &(x, y) in on {
+                alpha[(y * w + x) as usize] = 1.0;
+            }
+            DabCoverage { rect: IRect::new(10, 20, w, h), alpha }
+        };
+        let length =
+            |segs: &[[Pt; 2]]| -> f32 { segs.iter().map(|[a, b]| (b.x - a.x).abs() + (b.y - a.y).abs()).sum() };
+        // One pixel: four unit edges.
+        let one = cov(3, 3, &[(1, 1)]).outline();
+        assert_eq!(one.len(), 4);
+        assert_eq!(length(&one), 4.0);
+        // A 2 x 2 block is a square of side 2: four segments, perimeter 8.
+        let block = cov(4, 4, &[(1, 1), (2, 1), (1, 2), (2, 2)]).outline();
+        assert_eq!(block.len(), 4, "runs of edges merge: {block:?}");
+        assert_eq!(length(&block), 8.0);
+        // A ring has a hole: outer 3 x 3 square (12) plus the center pixel's (4).
+        let ring: Vec<(i32, i32)> = (0..3).flat_map(|y| (0..3).map(move |x| (x, y))).filter(|&p| p != (1, 1)).collect();
+        assert_eq!(length(&cov(3, 3, &ring).outline()), 16.0);
+        // Two islands outline separately, and document space is the rect's.
+        let two = cov(5, 1, &[(0, 0), (4, 0)]).outline();
+        assert_eq!(length(&two), 8.0);
+        assert!(two.iter().all(|[a, b]| a.x >= 10.0 && b.x <= 15.0 && a.y >= 20.0 && b.y <= 21.0));
+        assert!(cov(2, 2, &[]).outline().is_empty());
     }
 
     /// The clone stamp paints what sits at the source offset, transparency

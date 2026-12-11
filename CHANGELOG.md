@@ -4,6 +4,13 @@ All notable changes to qSketch are documented in this file.
 
 ## Unreleased
 
+- The brush cursor outlines the real pixels of every brush, not a smooth
+  ring. A brush with an image tip (Chalk, Leaf, Flat Marker, one of your own)
+  shows that tip's shape, turned, squashed and flipped as it will land, and
+  Smudge, Blur, Clone and the selection brush now outline their pixels too.
+  The outline stays up while a stroke is under way. Only a brush that
+  scatters or jitters its shape, or one wider than 256 px, keeps the plain
+  ring.
 - **UV Guides** in the Model panel draw the edges of the model's faces over
   the texture's canvas, where they lie on it. They are only shown, never saved
   into the picture, and are left off for a model of more than 20,000 triangles.
