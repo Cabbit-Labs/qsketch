@@ -2,7 +2,7 @@
 
 All notable changes to qSketch are documented in this file.
 
-## Unreleased
+## 0.76.1 — 2026-12-11
 
 - Picking a brush preset for the Pencil or the Eraser no longer switches their
   anti-aliasing back on. A pixel pencil that takes the Flat Marker gets its
