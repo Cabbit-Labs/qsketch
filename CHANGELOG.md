@@ -4,6 +4,10 @@ All notable changes to qSketch are documented in this file.
 
 ## Unreleased
 
+- Picking a brush preset for the Pencil or the Eraser no longer switches their
+  anti-aliasing back on. A pixel pencil that takes the Flat Marker gets its
+  tip and stays a pixel tool; a preset can still switch anti-aliasing off, as
+  Pixel does.
 - A brush with anti-aliasing off and an image tip (a pencil holding the Flat
   Marker, say) stamps the same whole-pixel shape with every dab, and its
   cursor keeps that shape as the pointer moves. It used to be stamped at the

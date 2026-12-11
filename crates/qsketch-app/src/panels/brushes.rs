@@ -158,8 +158,8 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) {
             }
         } else {
             let preset = state.presets[i].clone();
-            if let Some(b) = state.current_brush_mut() {
-                *b = preset;
+            if state.current_brush().is_some() {
+                state.apply_preset(state.effective_tool(), preset);
             } else {
                 state.set_tool(crate::tools::ToolKind::Brush);
                 state.brush = preset;

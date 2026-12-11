@@ -1034,9 +1034,7 @@ fn run_deferred(ui: &mut Ui, state: &mut AppState, tool: ToolKind, deferred: Vec
             Deferred::ResetToPreset => {
                 let Some(name) = state.brush_for_tool_mut(tool).map(|b| b.name.clone()) else { continue };
                 if let Some(p) = state.presets.iter().find(|p| p.name == name).cloned() {
-                    if let Some(b) = state.brush_for_tool_mut(tool) {
-                        *b = p;
-                    }
+                    state.apply_preset(tool, p);
                 }
             }
             Deferred::ImportFile(kind) => {

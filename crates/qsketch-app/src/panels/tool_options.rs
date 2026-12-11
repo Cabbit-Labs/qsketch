@@ -673,9 +673,7 @@ fn brush_options(ui: &mut Ui, state: &mut AppState, tool: ToolKind) {
     });
     if let Some(i) = pick {
         let preset = state.presets[i].clone();
-        if let Some(b) = state.brush_for_tool_mut(tool) {
-            *b = preset;
-        }
+        state.apply_preset(tool, preset);
     }
     // Primary knobs.
     chip(ui, col, tint, |ui| {

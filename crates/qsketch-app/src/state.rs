@@ -676,6 +676,13 @@ impl AppState {
         })
     }
 
+    /// Give `tool` the brush `preset`. See [`adopt_preset`].
+    pub fn apply_preset(&mut self, tool: ToolKind, preset: BrushSettings) {
+        if let Some(b) = self.brush_for_tool_mut(tool) {
+            *b = adopt_preset(tool, b, preset);
+        }
+    }
+
     /// Brush settings used by the current painting tool.
     pub fn current_brush(&self) -> Option<&BrushSettings> {
         self.brush_for_tool(self.effective_tool())
@@ -848,5 +855,42 @@ mod tests {
         }
         assert_eq!(state.closed.len(), 5);
         assert_eq!(state.reopen_closed().as_deref(), Some("doc7"));
+    }
+}
+
+/// The brush `tool` ends up with when `preset` is picked for it.
+///
+/// The Pencil and the Eraser carry a pixel switch of their own (anti-aliasing
+/// off, in the options bar). A preset may turn it off, as Pixel does, but
+/// never back on: picking the Flat Marker for a pixel pencil changes its tip,
+/// not what kind of tool it is. With anti-aliasing on, a dab follows the
+/// pointer inside a pixel and its edge shifts from dab to dab.
+pub fn adopt_preset(tool: ToolKind, current: &BrushSettings, preset: BrushSettings) -> BrushSettings {
+    if !matches!(tool, ToolKind::Pencil | ToolKind::Eraser) || current.antialias || !preset.antialias {
+        return preset;
+    }
+    BrushSettings { antialias: false, pixel_perfect: current.pixel_perfect, ..preset }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    #[test]
+    fn a_pixel_pencil_stays_one_when_it_takes_a_preset() {
+        let pixel = BrushSettings::preset("Pixel");
+        let marker = BrushSettings::preset("Flat Marker");
+        assert!(!pixel.antialias && pixel.pixel_perfect && marker.antialias);
+        for tool in [ToolKind::Pencil, ToolKind::Eraser] {
+            let got = adopt_preset(tool, &pixel, marker.clone());
+            assert!(!got.antialias && got.pixel_perfect, "{tool:?} kept its pixel switch");
+            assert_eq!((got.tip.as_str(), got.size), (marker.tip.as_str(), marker.size), "and took the preset");
+        }
+        // The Brush takes a preset whole, and a soft pencil stays soft.
+        assert!(adopt_preset(ToolKind::Brush, &pixel, marker.clone()).antialias);
+        assert!(adopt_preset(ToolKind::Pencil, &marker, marker.clone()).antialias);
+        // A preset can still turn the switch off.
+        let got = adopt_preset(ToolKind::Pencil, &marker, pixel.clone());
+        assert!(!got.antialias && got.pixel_perfect);
     }
 }
