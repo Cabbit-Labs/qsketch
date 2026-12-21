@@ -594,8 +594,9 @@ fn back_to_resin(state: &mut AppState, project: &Path) {
     if let Some(doc) = state.model.texture.or(state.active_doc) {
         crate::files::save(state, doc);
     }
-    let program = std::env::var("QSKETCH_RESIN").unwrap_or_else(|_| "resin".into());
+    let program = crate::installed::resin();
     if let Err(e) = std::process::Command::new(&program).arg("--remote").arg(project).spawn() {
+        let program = program.to_string_lossy();
         state.toasts.push(crate::ui::toasts::Level::Error, format!("Couldn't start {program}: {e}"));
     }
 }

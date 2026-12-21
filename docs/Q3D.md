@@ -160,7 +160,7 @@ button): a `.glb` in Resin's cache folder whose `asset.extras.resin.project` nam
 (`qsketch_3d::mesh::resin_project`). Such a model opens with the UV guides on, wears its own texture (extracted beside
 it, kept to the project's sixteen colors by its palette region), and its panel has **Back to Resin**: the texture is
 saved and `resin --remote PROJECT` brings Resin forward. Resin watches the extracted texture and takes it in on every
-save, so Ctrl+S alone is enough to see the paint there. `QSKETCH_RESIN` names another program than `resin`.
+save, so Ctrl+S alone is enough to see the paint there. `QSKETCH_RESIN` names another program than `resin`; on Windows, where Resin's installer does not put it on the path, qSketch looks for `resin.exe` beside itself, in the folder Resin's uninstall entry names, and in Program Files.
 
 ### 4. Paint limits
 

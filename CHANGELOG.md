@@ -2,6 +2,11 @@
 
 All notable changes to qSketch are documented in this file.
 
+## Unreleased
+
+- **Back to Resin** finds Resin on Windows: `resin.exe` beside qSketch, in the folder Resin's installer recorded, or in Program Files
+  (it needed Resin on the path before, which its installer does not do).
+
 ## 0.77.0 — 2026-12-11
 
 - The Model tab is now only the 3D view. Its controls (Open, Rotate, the
