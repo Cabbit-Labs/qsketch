@@ -38,6 +38,9 @@ const UV_GUIDE_TRIANGLES: usize = 20_000;
 const UV_GUIDE: Color32 = Color32::from_rgba_premultiplied(90, 225, 160, 230);
 const UV_GUIDE_UNDER: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 110);
 
+/// The edges UV guides draw: each end a share of the texture's width and height.
+type GuideEdges = Arc<Vec<[[f32; 2]; 2]>>;
+
 /// Draws UV guides (`Model::canvas_guides`) over a document `width` by `height` pixels: a thin light line on a dark one,
 /// so it reads on any paint.
 pub fn paint_guides(
@@ -122,7 +125,7 @@ pub struct Model {
     /// Draw the model's triangles' edges over the texture's canvas, where they lie on it.
     uv_guides: bool,
     /// Those edges (each end a share of the texture's width and height), and the model and hidden-part generations they are of.
-    guides: Option<((u64, u64), Arc<Vec<[[f32; 2]; 2]>>)>,
+    guides: Option<((u64, u64), GuideEdges)>,
 }
 
 /// The model file's palette regions as the document's kind.
@@ -411,7 +414,7 @@ impl Model {
 
     /// The UV guides for a canvas, if it shows the document this model is wearing and they are on: the edges of the shown
     /// triangles as they lie on the texture, each once. None for a model of more triangles than lines stay readable (or quick) for.
-    pub fn canvas_guides(&mut self, doc: DocId, active: Option<DocId>) -> Option<Arc<Vec<[[f32; 2]; 2]>>> {
+    pub fn canvas_guides(&mut self, doc: DocId, active: Option<DocId>) -> Option<GuideEdges> {
         if !self.uv_guides || !self.wears(doc, active) {
             return None;
         }

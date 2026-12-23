@@ -51,13 +51,29 @@ mod windows {
         let mut bytes = 0u32;
         // SAFETY: both names end in a zero; the first call only asks how many bytes the text takes, the second is given a buffer of that size
         unsafe {
-            let size = RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), &mut bytes);
+            let size = RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                null_mut(),
+                &mut bytes,
+            );
             if size != 0 || bytes < 2 {
                 return None;
             }
             let mut text = vec![0u16; (bytes as usize).div_ceil(2)];
             bytes = (text.len() * 2) as u32;
-            let read = RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, null_mut(), text.as_mut_ptr().cast(), &mut bytes);
+            let read = RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                text.as_mut_ptr().cast(),
+                &mut bytes,
+            );
             if read != 0 {
                 return None;
             }
@@ -87,7 +103,8 @@ mod windows {
         #[test]
         fn windows_own_text_value_reads() {
             // a key every Windows has (and Wine makes)
-            let root = registry_string(r"Software\Microsoft\Windows NT\CurrentVersion", "SystemRoot").expect("SystemRoot");
+            let root =
+                registry_string(r"Software\Microsoft\Windows NT\CurrentVersion", "SystemRoot").expect("SystemRoot");
             assert!(root.to_ascii_lowercase().ends_with("windows"), "{root}");
         }
     }
