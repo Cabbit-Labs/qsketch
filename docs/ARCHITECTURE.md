@@ -367,7 +367,9 @@ input and output to `qsketch_mcp::serve`: JSON-RPC, one line a message.
 
 - [`lib.rs`](../crates/qsketch-mcp/src/lib.rs) is the protocol;
   [`tools.rs`](../crates/qsketch-mcp/src/tools.rs) the tools and their
-  schemas; [`render.rs`](../crates/qsketch-mcp/src/render.rs) the enlarged
+  schemas, with those that know about pixel art (shading, patterns, stamps,
+  pixel fonts, the check) in
+  [`tools/art.rs`](../crates/qsketch-mcp/src/tools/art.rs); [`render.rs`](../crates/qsketch-mcp/src/render.rs) the enlarged
   pictures and their grid; [`filters.rs`](../crates/qsketch-mcp/src/filters.rs)
   the filters by name; [`guide.md`](../crates/qsketch-mcp/src/guide.md) what an
   agent is told (its first paragraph on connecting).

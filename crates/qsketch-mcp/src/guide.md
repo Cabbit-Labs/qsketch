@@ -17,9 +17,10 @@ qSketch is a painting and pixel-art app. This server holds one document in memor
 1. **Size and palette first.** `new_document` with the real size (16, 24, 32, 48 or 64 for a sprite) and a `palette`: a preset or your own 6 to 16 colors.
 2. **Silhouette.** One layer, one mid color. `draw_shape` for the masses, or `draw_pixels` with `rows`. `render` and look: can you tell what it is from the shape alone?
 3. **Details on layers of their own**, by name (`body`, `face`, `sword`), so each can be redone without the others.
-4. **Shade** with the base finished: `set_layer` `alpha_locked` keeps drawing inside the shape, or `add_layer` with `clipped` above it.
-5. **`render` often**, with `grid` when places matter: it numbers the edges, so you can read a coordinate off the picture. `region` looks closer.
-6. **`save_document`** as `.qsk` to keep the layers, then `export`.
+4. **Shade** with the base finished: `shade` gives each flat part form by where the light falls; then mend by hand. `set_layer` `alpha_locked` keeps drawing inside the shape, or `add_layer` with `clipped` above it.
+5. **`render` often**, with `grid` when places matter: it numbers the edges, so you can read a coordinate off the picture. `region` looks closer; `look: "silhouette"` shows whether the shape reads by itself.
+6. **`check_art`** before you call it done: it lists lone pixels, doubled lines, near misses in symmetry and colors too alike, with their places. Judge each: an eye is a lone pixel too.
+7. **`save_document`** as `.qsk` to keep the layers, then `export`.
 
 `read_pixels` settles what a picture leaves unsure. `batch` runs a list of calls as one step, all or none: end it with a `render`. `history` with `checkpoint` before an experiment costs nothing.
 
@@ -27,7 +28,11 @@ qSketch is a painting and pixel-art app. This server holds one document in memor
 
 **A small sprite.** `new_document` size `[16, 16]`, palette `["#1a1c2c", "#b13e53", "#ef7d57", "#ffcd75"]`. Draw half of it and mirror it: `draw_pixels` with `rows` and `mirror: "x"`. Then an outline: `apply_filter` `pixel_outline` with the darkest color. Leave a pixel free round the sprite for it.
 
-**An outline.** `apply_filter` `pixel_outline`: one hard pixel round what the layer shows. `inside: true` recolors the outermost pixels, when there is no room outside. The filter called `outline` is a soft one, for painted art.
+**Form.** Draw one part flat, on its own layer: `draw_shape` `ellipse`, then `shade` with `colors` of 3 or 4 from the palette, darkest first. A disc becomes a ball, a bar a pipe, a blob a slime. Separate pieces are shaded separately. `form: "bevel"` for blocks, buttons and tiles. When parts share a layer, `only` shades one color. Shade before the outline, and keep `light` the same everywhere.
+
+**A tail, hair, a horn, a blade.** `draw_shape` `curve` through 3 to 5 points, with `width` 4 and `end_width` 1.
+
+**An outline.** `apply_filter` `pixel_outline`: one hard pixel round what the layer shows. `selective: true` makes each of its pixels a darker shade of what it borders, softer than one dark line. `inside: true` recolors the outermost pixels, when there is no room outside. The filter called `outline` is a soft one, for painted art.
 
 **A palette swap** (a red knight made blue). `set_palette` with `set: {"b": "#3b5dc9"}` and `recolor: true` changes every pixel of that color on every layer and frame. For one layer: `apply_filter` `replace_color`.
 
@@ -37,9 +42,15 @@ qSketch is a painting and pixel-art app. This server holds one document in memor
 
 **A tileset.** Draw the tiles on a grid (`render` with `grid: 16`), then `export` with `kind: "tileset"` and `cell: [16, 16]`: repeats, flipped ones too, are left out, and the `.csv` and `.json` say which tile goes where.
 
-**A dithered sky.** `fill` with a `gradient`, then `apply_filter` `palettize` with `pattern: "bayer4"`.
+**Repeated parts.** Draw one window, leaf or leg, then `stamp` it: `at` takes a list of places, `flip` makes the other hand, `swap` other colors.
 
-**An animation.** Draw frame 1. `frames` `add` copies it; change what moves; add the next. `ms` sets the time (100 is usual; 60 to 80 is quick). `render` with `frame: "all"` shows them side by side. `frames` `tag` names a run (`walk`). `export` to `.gif` plays it; `kind: "sheet"` lays it out for a game, with a `.json`. A background that does not change: `set_layer` with `continuous: true` before adding frames, and they share its picture.
+**Ground, walls, sky.** `fill` with a `pattern`, in a selection or on an `alpha_locked` layer: `noise` for grass and stone, `bricks`, `scatter` for stars, tufts and grit, `dither` between two colors. Patterns meet at the canvas's edges when `size` divides the canvas. A sky: `fill` with a `gradient` whose `style` is `"bayer4"`, which uses only the colors given.
+
+**Words.** `draw_text`: `medium` is 7 pixels tall, `small` 5. `outline` or `shadow` keeps it readable over a picture. Do not draw letters by hand.
+
+**A photo made pixel art.** `open_document` it, `canvas` `scale` to 48 or 64 across with `smooth: true`, `set_palette` `from_image: 12`, `apply_filter` `palettize` with `pattern: "none"`. Then mend what matters, the eyes first.
+
+**An animation.** Draw frame 1. `frames` `add` copies it; change what moves; add the next. `ms` sets the time (100 is usual; 60 to 80 is quick). `render` with `onion: true` shows the frames before and after behind this one, `frame: "all"` shows them side by side, and `check_art` with `frame: "all"` says when one repeats or the feet leave the ground. `frames` `tag` names a run (`walk`). `export` to `.gif` plays it; `kind: "sheet"` lays it out for a game, with a `.json`. A background that does not change: `set_layer` with `continuous: true` before adding frames, and they share its picture.
 
 **A sprite sheet, taken apart.** `open_document` with `cell: [32, 32]` makes each cell a frame.
 
@@ -66,4 +77,4 @@ qSketch is a painting and pixel-art app. This server holds one document in memor
 - `export`: `.png`, `.jpg`, `.webp`, `.bmp`, `.tga`, `.tiff`, `.gif`, `.apng`; a sheet, frames, a tileset; a palette as `.gpl`, `.hex`, `.pal`, `.act` or `.aco`. `scale` enlarges by whole pixels.
 - A file this session did not open or write, or that something else has changed since, is not written over unless `overwrite` is true.
 - If a person has the same `.qsk` open in the app, their window does not follow what is saved here: they open it again to see it.
-- Not here: brushes, smudging and other hand work, new text, layer masks and effects (files that have them keep them), and skeletons. Those are the app's.
+- Not here: brushes, smudging and other hand work, text in a computer's fonts (`draw_text` has pixel fonts), layer masks and effects (files that have them keep them), and skeletons. Those are the app's.

@@ -29,6 +29,8 @@ use crate::filters::{self, Chosen};
 use crate::render::{Backdrop, Sheet, Zoom, MARGIN};
 use crate::session::{count, letter, letter_index, wholes, Args, Reply, Session};
 
+mod art;
+
 pub struct Tool {
     pub name: &'static str,
     pub about: &'static str,
@@ -1026,7 +1028,7 @@ fn draw_pixels(s: &mut Session, a: &Args) -> Result<Reply> {
     Ok(Reply::edit("Draw Pixels", text))
 }
 
-const SHAPES: [&str; 5] = ["line", "polyline", "polygon", "rect", "ellipse"];
+const SHAPES: [&str; 6] = ["line", "polyline", "curve", "polygon", "rect", "ellipse"];
 
 /// A mask of what `path` draws in the one way it is asked to.
 fn path_mask(w: u32, h: u32, points: &[[i32; 2]], closed: bool, line: Option<u32>) -> Mask {
@@ -1057,7 +1059,11 @@ fn draw_shape(s: &mut Session, a: &Args) -> Result<Reply> {
     let (line, fill) = (a.color(s, "line")?, a.color(s, "fill")?);
     let width = a.whole("width", 1, 1024)?.unwrap_or(1);
     let (w, h) = (s.state().width, s.state().height);
-    let open = matches!(kind, "line" | "polyline");
+    let end = a.whole("end_width", 1, 1024)?;
+    if end.is_some() && kind != "curve" {
+        bail!("\"end_width\" is for a curve: a {kind} is as thick all along");
+    }
+    let open = matches!(kind, "line" | "polyline" | "curve");
     if open && fill.is_some() {
         bail!("a {kind} has no inside to fill: \"line\" is its color (a polygon has both)");
     }
@@ -1098,7 +1104,11 @@ fn draw_shape(s: &mut Session, a: &Args) -> Result<Reply> {
             bail!("a {kind} takes {many}, not {}", points.len());
         }
         let inside = if open { Mask::new(w, h) } else { path_mask(w, h, &points, true, None) };
-        (inside, path_mask(w, h, &points, !open, Some(width)))
+        let line = match kind {
+            "curve" => art::curve_mask(w, h, &points, width, end.unwrap_or(width)),
+            _ => path_mask(w, h, &points, !open, Some(width)),
+        };
+        (inside, line)
     };
     let mirror = a.word("mirror", &MIRRORS)?;
     let mut masks = Vec::new();
@@ -1144,11 +1154,17 @@ fn fill(s: &mut Session, a: &Args) -> Result<Reply> {
     let layers = paintable_layers(s, a)?;
     let frames = frames_arg(s, a)?;
     let tolerance = a.whole("tolerance", 0, 255)?.unwrap_or(0) as u8;
+    if a.get("pattern").is_some() {
+        if ["color", "at", "gradient"].iter().any(|k| a.get(k).is_some()) {
+            bail!("a pattern has its own \"colors\", and fills the selection or the layer: leave out \"color\", \"at\" and \"gradient\"");
+        }
+        return art::fill_pattern(s, a, &layers, &frames);
+    }
     if let Some(v) = a.get("gradient") {
         let g = v.as_object().ok_or_else(|| {
             anyhow!("\"gradient\" is {{\"from\": [x, y], \"to\": [x, y], \"colors\": [COLOR, COLOR]}}")
         })?;
-        let known = ["from", "to", "colors", "kind"];
+        let known = ["from", "to", "colors", "kind", "style"];
         if let Some(k) = g.keys().find(|k| !known.contains(&k.as_str())) {
             bail!("a gradient has no {k:?}{}", crate::session::meant(k, &known));
         }
@@ -1168,6 +1184,10 @@ fn fill(s: &mut Session, a: &Args) -> Result<Reply> {
             "radial" => GradientKind::Radial,
             _ => GradientKind::Linear,
         };
+        let style = g.word("style", &["smooth", "hard", "bayer2", "bayer4", "bayer8"])?;
+        if style != "smooth" {
+            return art::fill_banded(s, &layers, &frames, (from, to), &stops, kind == GradientKind::Radial, style);
+        }
         // (from the middle of one pixel to the middle of the other)
         let middle = |[x, y]: [i32; 2]| Pt::new(x as f32 + 0.5, y as f32 + 0.5);
         let done = s.each_cel(&layers, &frames, |d, i| {
@@ -1731,11 +1751,15 @@ fn apply_filter(s: &mut Session, a: &Args) -> Result<Reply> {
             Chosen::Core(f) => {
                 qsketch_core::filter::apply_filter(d, i, f);
             }
-            Chosen::PixelOutline { color, corners, inside } => {
+            Chosen::PixelOutline { color, corners, inside, selective } => {
                 let m = filters::outline_mask(&d.layers[i].raster, *corners, *inside);
                 let edge = d.layers[i].raster.bounds().unwrap_or(IRect::EMPTY);
                 cut |= !inside && !edge.is_empty() && edge.expand(1).intersect(&d.rect()) != edge.expand(1);
-                put(d, i, &m, *color);
+                if *selective {
+                    art::outline_softly(d, i, &m, *color);
+                } else {
+                    put(d, i, &m, *color);
+                }
             }
         }
         Ok(())
@@ -1895,6 +1919,16 @@ fn render(s: &mut Session, a: &Args) -> Result<Reply> {
     if tiled && grid.is_some() {
         bail!("\"tiled\" shows the picture repeated, where a grid's coordinates mean nothing: leave one out");
     }
+    let look = a.word("look", &["color", "silhouette", "gray"])?;
+    let onion = a.on("onion")?;
+    if onion && (tiled || which.len() > 1) {
+        bail!(
+            "\"onion\" shows one frame over the ones before and after it: name one \"frame\", and leave out \"tiled\""
+        );
+    }
+    if onion && !d.is_animated() {
+        bail!("\"onion\" shows the frames before and after, and there is only one frame");
+    }
     let backdrop = match a.str("background")? {
         None | Some("checker") => Backdrop::Checker,
         Some(_) => match a.color(s, "background")? {
@@ -1929,6 +1963,14 @@ fn render(s: &mut Session, a: &Args) -> Result<Reply> {
         let (x, y) = (k as u32 % across * cw, k as u32 / across * ch);
         let flat = qsketch_core::anim::render_frame(&d, f);
         let mut shown = flat.crop(region);
+        if look != "color" {
+            art::plain(&mut shown, look == "silhouette");
+        }
+        if onion {
+            let near = |g: usize| qsketch_core::anim::render_frame(&d, g).crop(region);
+            let (before, after) = (f.checked_sub(1).map(near), (f + 1 < d.frame_count()).then(|| near(f + 1)));
+            art::ghosts(&mut shown, before.as_ref(), after.as_ref());
+        }
         if tiled {
             let one = shown;
             shown = Raster::new(w, h);
@@ -1955,6 +1997,9 @@ fn render(s: &mut Session, a: &Args) -> Result<Reply> {
         said += &format!(", {} left to right and down, each numbered", count(which.len(), "frame"));
     } else if d.is_animated() {
         said += &format!(", frame {}", which[0] + 1);
+    }
+    if onion {
+        said += ", the frame before in red and the one after in blue behind it";
     }
     match (grid, zoom) {
         (Some(_), Zoom::Down(_)) => s.notes.push("too small for a grid: \"region\" looks closer".into()),
@@ -2281,16 +2326,17 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "draw_shape",
-        about: "Draws a line, a polyline, a polygon, a rectangle or an ellipse in whole pixels with hard edges: \"line\" is the color of the line (round it), \"fill\" of the inside.",
+        about: "Draws a line, a polyline, a smooth curve, a polygon, a rectangle or an ellipse in whole pixels with hard edges: \"line\" is the color of the line (round it), \"fill\" of the inside.",
         schema: || {
             schema(
                 json!({
                     "shape": choice("What to draw.", &SHAPES),
-                    "points": points_prop("line (two), polyline, polygon: the pixels it goes through, as [[x, y], ...], both ends drawn"),
+                    "points": points_prop("line (two), polyline, curve (smooth through them all), polygon: the pixels it goes through, as [[x, y], ...], both ends drawn"),
                     "rect": ints_prop("rect, ellipse: the box it fills, as [x, y, width, height]", 4),
                     "line": color_prop("The line's color"),
                     "fill": color_prop("The inside's color"),
                     "width": whole("How thick the line is, in pixels. Default 1; a rect's and an ellipse's grows inward.", 1),
+                    "end_width": whole("curve: how thick it is at its last point, thinning or swelling evenly: tails, hair, horns, blades. Default: as \"width\".", 1),
                     "mirror": mirror_prop(),
                     "layers": layers_prop("Where to draw"),
                     "frame": frame_prop("Which frames"),
@@ -2302,7 +2348,7 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "fill",
-        about: "Fills with a color or a gradient: from a pixel (\"at\", the paint bucket: the area of its color), or else the whole selection, or the whole layer. The color \"transparent\" clears.",
+        about: "Fills with a color, a gradient or a pattern: from a pixel (\"at\", the paint bucket: the area of its color), or else the whole selection, or the whole layer. The color \"transparent\" clears.",
         schema: || {
             schema(
                 json!({
@@ -2311,7 +2357,8 @@ pub static TOOLS: &[Tool] = &[
                     "tolerance": whole("With \"at\": how far a color may differ and still be filled, 0 to 255. Default 0.", 0),
                     "contiguous": yes("With \"at\": only the area joined to it (the default), or that color everywhere."),
                     "sample": choice("With \"at\": go by the layer's own pixels (the default) or by all layers together.", &["layer", "all"]),
-                    "gradient": {"description": "In place of a color: {\"from\": [x, y], \"to\": [x, y], \"colors\": [2 to 8 colors], \"kind\": \"linear\" or \"radial\"}.", "type": "object"},
+                    "gradient": {"description": "In place of a color: {\"from\": [x, y], \"to\": [x, y], \"colors\": [2 to 8 colors], \"kind\": \"linear\" or \"radial\", \"style\": \"smooth\", or for only the colors given \"hard\" (bands), \"bayer2\", \"bayer4\", \"bayer8\" (dithered)}.", "type": "object"},
+                    "pattern": {"description": "In place of a color, from the canvas's top left: {\"kind\": checker, stripes, bricks (colors: brick, mortar, lit top edge), dither (two colors mixed), noise (lumps, seamless) or scatter (lone pixels: grass, stars, grit), \"colors\": [...] (one color leaves the rest as it is), \"size\": number or [w, h] of a cell, brick or lump, \"direction\": stripes horizontal, vertical, diagonal, antidiagonal, \"amount\": 0 to 1, the share the first color covers (dither, noise of one color, scatter), \"seed\": a number}.", "type": "object"},
                     "layers": layers_prop("Which"),
                     "frame": frame_prop("Which frames"),
                 }),
@@ -2319,6 +2366,85 @@ pub static TOOLS: &[Tool] = &[
             )
         },
         run: fill,
+    },
+    Tool {
+        name: "shade",
+        about: "Shades flat shapes that are drawn already, as though they had form: each separate piece gets a ramp of colors, dark to light, by where the light falls. \"round\" makes a disc a ball and a bar a pipe; \"bevel\" gives a flat block or tile a lit and a shadowed rim. Draw one part (or color) at a time, shade it, then mend by hand.",
+        schema: || {
+            schema(
+                json!({
+                    "form": choice("round (the default) or bevel.", &["round", "bevel"]),
+                    "colors": {"description": "The ramp, darkest first, 2 to 8 colors; 3 or 4 suit small sprites. Left out: a shadow and a light are made for the color there is most of, and join the palette.", "type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "integer"}]}},
+                    "light": choice("Where the light comes from. Default top_left; keep it the same all over.", &art::LIGHTS),
+                    "only": color_prop("Shade only the pixels of this color, so that an outline or an eye on the same layer stays"),
+                    "style": choice("How the colors meet: hard (bands, the default) or an ordered dither (bayer2 is the coarsest), better on large shapes.", &art::STYLES),
+                    "size": whole("bevel: how wide the rim is. Default 1.", 1),
+                    "layers": layers_prop("Which"),
+                    "frame": frame_prop("Which frames"),
+                }),
+                &[],
+            )
+        },
+        run: art::shade,
+    },
+    Tool {
+        name: "stamp",
+        about: "Copies a piece of a layer to one place or many, flipped, turned by quarters or in other colors: a second leg, windows, leaves, tiles, a row of enemies. See-through pixels are not copied.",
+        schema: || {
+            schema(
+                json!({
+                    "region": ints_prop("What to copy, as [x, y, width, height]. Default: all that is on the layer", 4),
+                    "from": layer_prop("The layer (or group) to copy from"),
+                    "from_frame": whole("The frame to copy from. Default: the one being shown.", 1),
+                    "at": {"description": "Where the copy's top left pixel goes, as [x, y], or a list of places.", "type": "array", "items": {}},
+                    "flip": choice("Flip it first: h (left to right), v (top to bottom) or both.", &["none", "h", "v", "both"]),
+                    "turn": {"description": "Then turn it clockwise.", "type": "integer", "enum": [0, 90, 180, 270]},
+                    "swap": {"description": "Then change colors, as {\"b\": \"d\"}: each FROM color to its TO.", "type": "object"},
+                    "layers": layers_prop("Where to draw the copies"),
+                    "frame": frame_prop("Which frames"),
+                }),
+                &["at"],
+            )
+        },
+        run: art::stamp,
+    },
+    Tool {
+        name: "draw_text",
+        about: "Writes text in a pixel font, crisp at its size: for signs, buttons, scores, title screens. \"medium\" letters are 7 pixels tall, \"small\" ones 5 (capitals only); \\n begins a line.",
+        schema: || {
+            schema(
+                json!({
+                    "text": text("What to write: English letters, digits and signs."),
+                    "at": ints_prop("The top left pixel, or the top middle or top right one by \"align\", as [x, y]. Default [0, 0]", 2),
+                    "color": color_prop("The letters' color"),
+                    "font": choice("medium (the default) or small.", &["medium", "small"]),
+                    "scale": whole("Every pixel of the font this many across. Default 1.", 1),
+                    "align": choice("Which side \"at\" is. Default left.", &["left", "center", "right"]),
+                    "spacing": whole("Pixels between letters. Default 1.", 0),
+                    "outline": color_prop("A line one pixel wide round the letters"),
+                    "shadow": color_prop("A shadow to the lower right"),
+                    "layers": layers_prop("Where to draw"),
+                    "frame": frame_prop("Which frames"),
+                }),
+                &["text", "color"],
+            )
+        },
+        run: art::draw_text,
+    },
+    Tool {
+        name: "check_art",
+        about: "Goes over the picture and lists, with coordinates, what tends to go wrong in pixel art: lone pixels, pinholes, half see-through edges, corners that double a line, near misses in symmetry, colors too alike or not in the palette; over several frames, frames that repeat and what each covers. Changes nothing.",
+        schema: || {
+            schema(
+                json!({
+                    "region": ints_prop("Only this part, as [x, y, width, height]", 4),
+                    "layer": only_prop(),
+                    "frame": frame_prop("Which frames"),
+                }),
+                &[],
+            )
+        },
+        run: art::check_art,
     },
     Tool {
         name: "set_palette",
@@ -2457,6 +2583,8 @@ pub static TOOLS: &[Tool] = &[
                     "layer": only_prop(),
                     "background": text("What lies under see-through pixels: \"checker\" (the default) or a color."),
                     "tiled": yes("Show it three by three, to see whether a tile's edges meet."),
+                    "look": choice("color (the default); silhouette, all of it black: does the shape read by itself? gray, by lightness: do its parts stand apart?", &["color", "silhouette", "gray"]),
+                    "onion": yes("Show the frame before (red) and after (blue) faintly behind this one, to see what moves."),
                     "selection": yes("Show the selection's edge as a dashed line."),
                 }),
                 &[],

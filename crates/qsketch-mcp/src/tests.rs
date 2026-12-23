@@ -698,3 +698,235 @@ fn the_guide_and_the_scene_say_what_there_is() {
     assert!(ok(&mut s, "guide", json!({"topic": "recipes"})).text.starts_with("## Recipes"));
     assert!(err(&mut s, "guide", json!({"topic": "cooking"})).contains("Recipes"));
 }
+
+#[test]
+fn a_flat_shape_is_shaded_from_the_side_the_light_is_on() {
+    let mut s = start(24, 24);
+    ok(&mut s, "draw_shape", json!({"shape": "ellipse", "rect": [2, 2, 16, 16], "fill": "b"}));
+    let ramp = json!(["#000000", "#ff0000", "#00ff00"]);
+    let said = ok(&mut s, "shade", json!({"colors": ramp})).text;
+    assert!(said.contains("in 1 piece") && said.contains("a #000000, b #ff0000, c #00ff00"), "{said}");
+    // a ball lit from the top left: light there, dark at the bottom right, the middle between
+    assert_eq!(px(&s, "Layer 1", 6, 6), Rgba8::rgb(0, 255, 0));
+    assert_eq!(px(&s, "Layer 1", 15, 15), Rgba8::BLACK);
+    let n = |s: &Session, c: Rgba8| s.state().rect().iter().filter(|&(x, y)| px(s, "Layer 1", x, y) == c).count();
+    let each = [Rgba8::BLACK, Rgba8::rgb(255, 0, 0), Rgba8::rgb(0, 255, 0)].map(|c| n(&s, c));
+    assert!(each.iter().all(|n| *n > 20), "{each:?}");
+    let light = ok(&mut s, "check_art", json!({})).text;
+    assert!(!light.contains("Lone") && !light.contains("Pinholes"), "{light}");
+    // the same from the other side is its mirror image
+    let was = rows(&mut s, json!({}));
+    ok(&mut s, "shade", json!({"colors": ["a", "b", "c"], "light": "top_right"}));
+    ok(&mut s, "canvas", json!({"action": "flip_h"}));
+    assert_eq!(rows(&mut s, json!({})), was);
+    // a bevel: a light rim and a dark one, and nothing inside; two pieces apart, an outline kept
+    ok(&mut s, "fill", json!({"color": "transparent"}));
+    ok(&mut s, "draw_shape", json!({"shape": "rect", "rect": [0, 0, 5, 4], "fill": "b"}));
+    ok(&mut s, "draw_shape", json!({"shape": "rect", "rect": [0, 6, 5, 5], "fill": "b", "line": "d"}));
+    let ramp = json!(["a", "b", "c"]);
+    let said = ok(&mut s, "shade", json!({"form": "bevel", "colors": ramp, "only": "b"})).text;
+    assert!(said.contains("in 2 pieces"), "{said}");
+    assert_eq!(rows(&mut s, json!({"region": [0, 0, 5, 4]})), ["ccccb", "cbbba", "cbbba", "baaaa"]);
+    assert_eq!(rows(&mut s, json!({"region": [0, 6, 5, 5]})), ["ddddd", "dccbd", "dcbad", "dbaad", "ddddd"]);
+    // with no colors, a shadow and a light are made and join the palette
+    ok(&mut s, "shade", json!({"only": "d"}));
+    assert_eq!(s.state().palette.len(), 6);
+    ok(&mut s, "set_palette", json!({"locked": true}));
+    assert!(err(&mut s, "shade", json!({"only": "b"})).contains("locked"));
+    assert!(err(&mut s, "shade", json!({"only": "#123456", "colors": ["a", "b"]})).contains("draw the flat shape"));
+    assert!(err(&mut s, "shade", json!({"colors": ["a"]})).contains("2 to 8"));
+    assert!(err(&mut s, "shade", json!({"size": 2})).contains("bevel"));
+    assert!(err(&mut s, "shade", json!({"form": "bevel", "light": "front"})).contains("side"));
+}
+
+#[test]
+fn patterns_and_banded_gradients_use_only_the_colors_given() {
+    let mut s = start(8, 8);
+    let pattern = |s: &mut Session, p: Value| {
+        ok(s, "fill", json!({"color": "d"}));
+        ok(s, "fill", json!({ "pattern": p }));
+        rows(s, json!({}))
+    };
+    let checker = pattern(&mut s, json!({"kind": "checker", "colors": ["a", "b"], "size": 2}));
+    assert_eq!(&checker[1..3], ["aabbaabb", "bbaabbaa"]);
+    let one = pattern(&mut s, json!({"kind": "stripes", "colors": ["a"], "direction": "vertical"}));
+    assert_eq!(one[0], "adadadad", "one color leaves the rest");
+    let bricks = pattern(&mut s, json!({"kind": "bricks", "colors": ["b", "a", "c"], "size": [4, 3]}));
+    let want = ["cccaccca", "bbbabbba", "aaaaaaaa", "cacccacc", "babbbabb", "aaaaaaaa"];
+    assert_eq!(&bricks[..6], want);
+    let half = pattern(&mut s, json!({"kind": "dither", "colors": ["a", "b"], "amount": 0.25}));
+    assert_eq!(half.concat().matches('a').count(), 16);
+    let lumps = pattern(&mut s, json!({"kind": "noise", "colors": ["a", "b"], "size": 4, "seed": 3}));
+    assert_eq!(lumps.concat().matches('a').count(), 32, "shares alike");
+    assert_eq!(lumps, pattern(&mut s, json!({"kind": "noise", "colors": ["a", "b"], "size": 4, "seed": 3})));
+    let dots = pattern(&mut s, json!({"kind": "scatter", "colors": ["a"], "amount": 0.5})).concat();
+    let at = |x: i32, y: i32| dots.as_bytes()[(y.rem_euclid(8) * 8 + x.rem_euclid(8)) as usize] == b'a';
+    assert!(dots.contains('a'));
+    for (x, y) in s.state().rect().iter().filter(|&(x, y)| at(x, y)) {
+        assert!(!at(x + 1, y) && !at(x, y + 1) && !at(x + 1, y + 1) && !at(x - 1, y + 1), "{x} {y} touches another");
+    }
+    // within the selection
+    ok(&mut s, "fill", json!({"color": "d"}));
+    ok(&mut s, "select", json!({"what": "rect", "rect": [0, 0, 2, 1]}));
+    ok(&mut s, "fill", json!({"pattern": {"kind": "checker", "colors": ["a", "b"]}}));
+    assert_eq!(rows(&mut s, json!({}))[0], "abdddddd");
+    ok(&mut s, "select", json!({"what": "none"}));
+    // a gradient in bands
+    let g = |style: &str| json!({"gradient": {"from": [0, 0], "to": [7, 0], "colors": ["a", "b"], "style": style}});
+    ok(&mut s, "fill", g("hard"));
+    assert_eq!(rows(&mut s, json!({}))[0], "aaaabbbb");
+    ok(&mut s, "fill", g("bayer4"));
+    let all = rows(&mut s, json!({})).concat();
+    assert!(all.chars().all(|c| "ab".contains(c)) && all.matches('a').count() == 32, "{all}");
+    assert!(err(&mut s, "fill", json!({"pattern": {"kind": "plaid", "colors": ["a"]}})).contains("bricks"));
+    assert!(err(&mut s, "fill", json!({"pattern": {"kind": "bricks", "colors": ["a"]}})).contains("2 to 3"));
+    assert!(err(&mut s, "fill", json!({"pattern": {"kind": "noise"}})).contains("colors"));
+    assert!(err(&mut s, "fill", json!({"color": "a", "pattern": {"kind": "noise"}})).contains("leave out"));
+    assert!(err(&mut s, "fill", json!({"pattern": {"kind": "noise", "colors": ["a"], "scale": 2}})).contains("size"));
+}
+
+#[test]
+fn a_piece_is_stamped_flipped_turned_and_recolored() {
+    let mut s = start(12, 6);
+    ok(&mut s, "draw_pixels", json!({"rows": ["ab", "c."]}));
+    ok(&mut s, "add_layer", json!({"name": "copies"}));
+    ok(&mut s, "stamp", json!({"from": "Layer 1", "at": [[3, 0], [6, 0]]}));
+    ok(&mut s, "stamp", json!({"from": "Layer 1", "at": [9, 0], "flip": "h", "swap": {"c": "d"}}));
+    ok(&mut s, "stamp", json!({"from": "Layer 1", "at": [0, 4], "turn": 90}));
+    ok(&mut s, "stamp", json!({"from": "Layer 1", "region": [0, 0, 1, 1], "at": [4, 4]}));
+    let want = ["...ab.ab.ba.", "...c..c...d.", "............", "............", "ca..a.......", ".b.........."];
+    assert_eq!(rows(&mut s, json!({"region": [0, 0, 12, 6]})), want);
+    // from one frame to another; partly off
+    ok(&mut s, "frames", json!({"action": "add", "copy": false}));
+    let said = ok(&mut s, "stamp", json!({"from": "Layer 1", "from_frame": 1, "at": [11, 0]})).text;
+    assert!(said.contains("fell outside"), "{said}");
+    assert_eq!(px(&s, "copies", 11, 0), Rgba8::BLACK);
+    assert!(err(&mut s, "stamp", json!({"from": "Layer 1", "at": [0, 0]})).contains("empty"));
+    assert!(err(&mut s, "stamp", json!({"from_frame": 1, "at": [40, 0]})).contains("outside"));
+    assert!(err(&mut s, "stamp", json!({"from_frame": 1, "at": "here"})).contains("[x, y]"));
+    assert!(err(&mut s, "stamp", json!({"from_frame": 1, "at": [0, 0], "turn": 45})).contains("transform"));
+}
+
+#[test]
+fn text_is_written_in_whole_pixels() {
+    let mut s = start(40, 24);
+    ok(&mut s, "draw_text", json!({"text": "Hi", "color": "a"}));
+    let hi = ["a...a..a.", "a...a....", "a...a.aa.", "aaaaa..a.", "a...a..a.", "a...a..a.", "a...a.aaa"];
+    assert_eq!(rows(&mut s, json!({})), hi);
+    ok(&mut s, "fill", json!({"color": "transparent"}));
+    ok(&mut s, "draw_text", json!({"text": "a1\n!", "color": "b", "font": "small", "at": [39, 0], "align": "right"}));
+    let small = [".b...b.", "b.b.bb.", "bbb..b.", "b.b..b.", "b.b.bbb", ".......", ".......", "......b"];
+    assert_eq!(rows(&mut s, json!({}))[..8], small);
+    assert_eq!(px(&s, "Layer 1", 39, 4), Rgba8::rgb(255, 0, 0), "its right edge is where it was put");
+    ok(&mut s, "fill", json!({"color": "transparent"}));
+    let one = json!({"text": ".", "color": "a", "font": "small", "outline": "b", "shadow": "c", "at": [2, 2]});
+    ok(&mut s, "draw_text", one);
+    assert_eq!(rows(&mut s, json!({})), ["bbb.", "babc", "bbbc", ".ccc"]);
+    ok(&mut s, "fill", json!({"color": "transparent"}));
+    ok(&mut s, "draw_text", json!({"text": "-", "color": "a", "scale": 3}));
+    assert_eq!(rows(&mut s, json!({})), ["aaaaaaaaa"; 3]);
+    // every sign of both fonts is there, and none is empty
+    for font in ["small", "medium"] {
+        for c in ('!'..='~').filter(|c| font == "medium" || !"$;@\\^`{}~".contains(*c)) {
+            ok(&mut s, "fill", json!({"color": "transparent"}));
+            ok(&mut s, "draw_text", json!({"text": c.to_string(), "color": "a", "font": font}));
+            assert!(s.state().layers[0].raster.bounds().is_some_and(|b| b.x == 0), "{font} {c}");
+        }
+    }
+    assert!(err(&mut s, "draw_text", json!({"text": "\u{e9}", "color": "a"})).contains("font has no"));
+    assert!(err(&mut s, "draw_text", json!({"text": " ", "color": "a"})).contains("what to write"));
+    assert!(err(&mut s, "draw_text", json!({"text": "x", "color": "a", "at": [99, 0]})).contains("outside"));
+}
+
+#[test]
+fn a_curve_is_one_clean_line_or_thins_to_a_point() {
+    let mut s = start(32, 32);
+    ok(&mut s, "draw_shape", json!({"shape": "curve", "points": [[2, 28], [6, 10], [20, 14], [29, 3]], "line": "a"}));
+    for (x, y) in [(2, 28), (6, 10), (20, 14), (29, 3)] {
+        assert_eq!(px(&s, "Layer 1", x, y), Rgba8::BLACK, "it goes through ({x}, {y})");
+    }
+    let said = ok(&mut s, "check_art", json!({})).text;
+    assert!(!said.contains("doubled") && !said.contains("Lone"), "{said}");
+    ok(&mut s, "fill", json!({"color": "transparent"}));
+    let tail = json!({"shape": "curve", "points": [[4, 16], [28, 16]], "line": "a", "width": 7, "end_width": 1});
+    ok(&mut s, "draw_shape", tail);
+    let tall = |x: i32| (0..32).filter(|&y| px(&s, "Layer 1", x, y).a > 0).count();
+    assert!(tall(4) == 7 && tall(16) < 6 && tall(16) > 2 && tall(28) == 1, "{} {} {}", tall(4), tall(16), tall(28));
+    assert!(err(
+        &mut s,
+        "draw_shape",
+        json!({"shape": "line", "points": [[0, 0], [3, 3]], "line": "a", "end_width": 2})
+    )
+    .contains("curve"));
+}
+
+#[test]
+fn the_check_finds_what_is_off_and_where() {
+    let mut s = start(12, 12);
+    let art = [
+        "..bbbbbb....",
+        ".bbbbbbbb...",
+        ".bbb.bbbb...",
+        ".bbbbbbbb...",
+        ".bbbbbbab...",
+        ".bbbbbbbb...",
+        "..bbbbbb....",
+    ];
+    ok(&mut s, "draw_pixels", json!({"rows": art, "at": [0, 1]}));
+    ok(&mut s, "draw_pixels", json!({"pixels": [[11, 11, "#12345680"], [11, 0, "#fe0101"]]}));
+    let said = ok(&mut s, "check_art", json!({})).text;
+    for what in [
+        "Pinholes, one see-through pixel shut in on all sides: (4, 3)",
+        "eyes or glints): (11, 0) (7, 5) (11, 11)",
+        "soft at the edges: (11, 11)",
+        "too alike to tell apart: ",
+        "not in the palette: #12345680, #fe0101",
+    ] {
+        assert!(said.contains(what), "{what} is not in:\n{said}");
+    }
+    let near = ok(&mut s, "check_art", json!({"region": [0, 0, 10, 10]})).text;
+    assert!(near.contains("mirror image (fine for shading): (4, 3) (2, 5)"), "{near}");
+    // a doubled line, and a corner that is meant
+    ok(&mut s, "fill", json!({"color": "transparent"}));
+    ok(&mut s, "draw_pixels", json!({"rows": ["a....", "aa...", ".aa..", "..aaa", "....a"]}));
+    let said = ok(&mut s, "check_art", json!({})).text;
+    assert!(said.contains("doubled (jagged): take them out: (0, 1)"), "{said}");
+    ok(&mut s, "fill", json!({"color": "transparent"}));
+    ok(&mut s, "draw_shape", json!({"shape": "rect", "rect": [1, 1, 8, 8], "line": "a"}));
+    assert!(ok(&mut s, "check_art", json!({})).text.contains("Nothing stands out"));
+    // frames: one the same as another, and where each stands
+    ok(&mut s, "frames", json!({"action": "add"}));
+    let said = ok(&mut s, "check_art", json!({"frame": "all"})).text;
+    assert!(said.contains("Frame 2 is the same as frame 1") && said.contains("2: x 1 to 8, y 1 to 8"), "{said}");
+}
+
+#[test]
+fn an_outline_takes_its_shade_from_what_it_goes_round() {
+    let mut s = start(5, 5);
+    ok(&mut s, "set_palette", json!({"palette": ["#ff8080", "#802020", "#8080ff", "#202080"]}));
+    ok(&mut s, "draw_pixels", json!({"rows": ["a", "c"], "at": [2, 1]}));
+    ok(&mut s, "apply_filter", json!({"filter": "pixel_outline", "settings": {"selective": true}}));
+    assert_eq!(rows(&mut s, json!({})), [".b.", "bab", "dcd", ".d."]);
+    let both = json!({"filter": "pixel_outline", "settings": {"selective": true, "color": "a"}});
+    assert!(err(&mut s, "apply_filter", both).contains("leave out"));
+}
+
+#[test]
+fn a_render_shows_silhouettes_and_the_frames_beside() {
+    let mut s = start(4, 1);
+    ok(&mut s, "draw_pixels", json!({"rows": ["b..."]}));
+    ok(&mut s, "frames", json!({"action": "add", "count": 2, "copy": false}));
+    ok(&mut s, "draw_pixels", json!({"rows": [".b.."], "frame": 2}));
+    ok(&mut s, "draw_pixels", json!({"rows": ["..b."], "frame": 3}));
+    let on = |s: &mut Session, more: Value| picture(&ok(s, "render", more));
+    let black = on(&mut s, json!({"zoom": 1, "frame": 2, "look": "silhouette"}));
+    assert_eq!(black.get_pixel(1, 0), Rgba8::rgb(0x10, 0x10, 0x10));
+    let gray = on(&mut s, json!({"zoom": 1, "frame": 2, "look": "gray"})).get_pixel(1, 0);
+    assert!(gray.r == gray.g && gray.r > 0x60, "{gray:?}");
+    let skin = on(&mut s, json!({"zoom": 1, "frame": 2, "onion": true, "background": "#000000"}));
+    let [before, now, after, none] = [0, 1, 2, 3].map(|x| skin.get_pixel(x, 0));
+    assert!(before.r > before.b && now == Rgba8::rgb(255, 0, 0) && after.b > after.r && none == Rgba8::BLACK);
+    assert!(err(&mut s, "render", json!({"onion": true, "frame": "all"})).contains("one \"frame\""));
+    ok(&mut s, "new_document", json!({"discard": true, "size": [2, 2]}));
+    assert!(err(&mut s, "render", json!({"onion": true})).contains("only one"));
+}

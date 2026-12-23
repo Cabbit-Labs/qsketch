@@ -97,7 +97,7 @@ fn catalogue() -> Vec<(Filter, Limits)> {
 /// A filter ready to run.
 pub enum Chosen {
     Core(Filter),
-    PixelOutline { color: Rgba8, corners: bool, inside: bool },
+    PixelOutline { color: Rgba8, corners: bool, inside: bool, selective: bool },
 }
 
 pub const PIXEL_OUTLINE: &str = "pixel_outline";
@@ -176,12 +176,16 @@ fn merged(
 /// Filter `id` with `settings` in place of the ones it starts from.
 pub fn choose(s: &mut Session, id: &str, settings: &Map<String, Value>) -> Result<Chosen> {
     if id == PIXEL_OUTLINE {
-        let now = json!({"color": Rgba8::BLACK, "corners": false, "inside": false});
+        let now = json!({"color": Rgba8::BLACK, "corners": false, "inside": false, "selective": false});
         let now = now.as_object().cloned().unwrap_or_default();
         let set = merged(s, &now, settings, &[])?;
         let on = |k: &str| set[k].as_bool().unwrap_or(false);
+        let selective = on("selective");
+        if selective && settings.contains_key("color") {
+            bail!("a selective outline makes its colors from what it goes round: leave out \"color\"");
+        }
         let color = serde_json::from_value(set["color"].clone())?;
-        return Ok(Chosen::PixelOutline { color, corners: on("corners"), inside: on("inside") });
+        return Ok(Chosen::PixelOutline { color, corners: on("corners"), inside: on("inside"), selective });
     }
     let Some((mut start, limits)) = catalogue().into_iter().find(|(f, _)| f.id() == id) else {
         bail!("no filter is called {id:?}{}", meant(id, &ids()));
@@ -244,7 +248,7 @@ fn said(v: &Value) -> String {
 pub fn guide() -> String {
     let mut out = String::from(
         "## Filters\n\n`apply_filter` with `filter` one of these and `settings` any of its settings (the value shown is where it starts).\n\n\
-         - **pixel_outline**: a hard line one pixel wide round what the layer shows, for pixel art. color #000000, corners false (true: fills the diagonal steps too), inside false (true: recolors the outermost pixels).\n",
+         - **pixel_outline**: a hard line one pixel wide round what the layer shows, for pixel art. color #000000, corners false (true: fills the diagonal steps too), inside false (true: recolors the outermost pixels), selective false (true: each pixel a darker shade of what it borders, the palette's nearest when it has one, in place of one color).\n",
     );
     for (f, limits) in catalogue() {
         let settings = match settings_of(&f) {

@@ -146,11 +146,17 @@ window's code.
   Layers go by name (`shadow *` for many), frames count from 1, colors are
   `#rrggbb`, a name, or a letter of the palette (`a` is its first color).
 - **Drawing:** `draw_pixels` (rows of palette letters, or coordinates),
-  `draw_shape`, `fill`, `set_palette`, `select`, `transform`, `canvas`,
-  `apply_filter` (the app's filters, and a hard one-pixel outline).
+  `draw_shape` (tapering curves too), `fill` (gradients, dithers, bricks,
+  noise, scatter), `draw_text` (two pixel fonts), `stamp` (copies, flipped or
+  recolored), `set_palette`, `select`, `transform`, `canvas`, `apply_filter`
+  (the app's filters, and a hard one-pixel outline).
+- **Shading:** `shade` lights a flat shape as a round form or a bevel, from a
+  side, in a ramp of palette colors.
 - **Structure:** `add_layer`, `set_layer`, `arrange_layers`, `frames`.
 - **Looking:** `render` answers with a PNG, enlarged, with an optional numbered
-  grid; `scene` and `read_pixels` answer in words and letters.
+  grid, as a silhouette or in grays, or with the frames before and after behind
+  it; `scene` and `read_pixels` answer in words and letters. `check_art` lists
+  lone pixels, doubled lines, near misses in symmetry and the like, by place.
 - **Files:** `new_document`, `open_document`, `save_document` (`.qsk`, `.ase`,
   `.psd`), `export` (pictures, animations, sheets, tilesets, palettes). A file
   the session did not open or write is not replaced unless told to.
@@ -159,7 +165,7 @@ window's code.
   `crates/qsketch-mcp/src/guide.md`).
 - A tool that fails changes nothing and says what would be right.
 
-Not included: brushwork, new text, adjustment layers, layer masks and effects.
+Not included: brushwork, text layers, adjustment layers, layer masks and effects.
 The server does not reach a running window either; what that would take is in
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#the-mcp-server). Checked on
 Linux; not yet checked on Windows.

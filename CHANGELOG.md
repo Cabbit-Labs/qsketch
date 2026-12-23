@@ -5,7 +5,8 @@ All notable changes to qSketch are documented in this file.
 ## Unreleased
 
 - **`qsketch --mcp`**, a Model Context Protocol server: an agent such as Claude Code makes and edits pixel art, sprite sheets, tiles,
-  palettes and layered files with 22 tools, and looks at what it made, without a window. See "Agents (MCP)" in the README.
+  palettes and layered files with 26 tools, and looks at what it made, without a window. It can also shade a flat shape by where the light falls, write in pixel
+  fonts, fill with bricks, noise and dithers, stamp copies, and check a sprite for stray pixels and jagged lines. See "Agents (MCP)" in the README.
 - Making a picture smaller with Bilinear averages every pixel that goes into one. It looked at four of them, so a photo made much smaller came
   out rough.
 - Merge Down, Merge Group, Merge Visible and Flatten Image keep every frame of an animation. They merged only the frame being shown and lost the
