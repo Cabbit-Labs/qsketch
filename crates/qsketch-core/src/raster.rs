@@ -461,10 +461,14 @@ impl Raster {
         out
     }
 
-    /// Resample to a new size.
+    /// Resample to a new size. `Bilinear` averages all the pixels that go
+    /// into one when it makes the picture smaller.
     pub fn resized(&self, new_w: u32, new_h: u32, filter: ResizeFilter) -> Raster {
         if new_w == 0 || new_h == 0 {
             return Raster::new(new_w.max(1), new_h.max(1));
+        }
+        if filter == ResizeFilter::Bilinear && (new_w < self.width || new_h < self.height) {
+            return self.averaged(new_w, new_h);
         }
         let src = self.to_rgba();
         let (sw, sh) = (self.width as usize, self.height as usize);
@@ -511,6 +515,60 @@ impl Raster {
                         }
                     }
                 }
+            }
+        }
+        Raster::from_rgba(new_w, new_h, &dst)
+    }
+
+    /// Resample with each new pixel the mean of what it covers, by area, in a
+    /// direction that shrinks (between the two nearest in one that grows).
+    fn averaged(&self, new_w: u32, new_h: u32) -> Raster {
+        // For each new place along a side: the first old one, and the shares
+        // of it and those after it.
+        let shares = |old: u32, new: u32| -> Vec<(usize, Vec<f32>)> {
+            let step = old as f64 / new as f64;
+            let share = |i: u32| {
+                if step <= 1.0 {
+                    let at = ((i as f64 + 0.5) * step - 0.5).clamp(0.0, (old - 1) as f64);
+                    let t = at.fract() as f32;
+                    return (at as usize, if t > 0.0 { vec![1.0 - t, t] } else { vec![1.0] });
+                }
+                let (from, to) = (i as f64 * step, ((i + 1) as f64 * step).min(old as f64));
+                let first = from as usize;
+                let last = (to.ceil() as usize).max(first + 1);
+                let part = |k: usize| (to.min((k + 1) as f64) - from.max(k as f64)) / (to - from);
+                (first, (first..last).map(|k| part(k) as f32).collect())
+            };
+            (0..new).map(share).collect()
+        };
+        let (across, down) = (shares(self.width, new_w), shares(self.height, new_h));
+        let src = self.to_rgba();
+        let sw = self.width as usize;
+        // Rows first, premultiplied; then those together, column by column.
+        let row = |y: usize| -> Vec<[f32; 4]> {
+            let line = &src[y * sw * 4..(y + 1) * sw * 4];
+            let mean = |(first, parts): &(usize, Vec<f32>)| {
+                let mut sum = [0f32; 4];
+                for (p, k) in line[first * 4..].chunks_exact(4).zip(parts) {
+                    let a = p[3] as f32 * k;
+                    (0..3).for_each(|c| sum[c] += p[c] as f32 * a);
+                    sum[3] += a;
+                }
+                sum
+            };
+            across.iter().map(mean).collect()
+        };
+        let mut dst = Vec::with_capacity((new_w * new_h * 4) as usize);
+        for (first, parts) in &down {
+            let mut sums = vec![[0f32; 4]; new_w as usize];
+            for (k, part) in parts.iter().enumerate() {
+                for (sum, p) in sums.iter_mut().zip(row(first + k)) {
+                    (0..4).for_each(|c| sum[c] += p[c] * part);
+                }
+            }
+            for s in sums {
+                let to = |c: usize| if s[3] > 0.0 { (s[c] / s[3] + 0.5) as u8 } else { 0 };
+                dst.extend([to(0), to(1), to(2), (s[3] + 0.5) as u8]);
             }
         }
         Raster::from_rgba(new_w, new_h, &dst)
@@ -832,6 +890,27 @@ mod tests {
                 assert_eq!(a, b);
             }
         }
+    }
+
+    /// A fine checker made much smaller is an even gray, not the pixels it
+    /// happened to land on; see-through pixels do not darken the rest.
+    #[test]
+    fn a_smooth_shrink_averages_every_pixel() {
+        let mut r = Raster::new(96, 64);
+        for (x, y) in r.rect().iter() {
+            r.set_pixel(x, y, if (x / 3 + y / 2) % 2 == 0 { Rgba8::WHITE } else { Rgba8::BLACK });
+        }
+        for (w, h) in [(8, 8), (7, 5), (96, 4)] {
+            let small = r.resized(w, h, ResizeFilter::Bilinear);
+            let off = small.rect().iter().map(|(x, y)| small.get_pixel(x, y).r.abs_diff(128)).max().unwrap();
+            assert!(off <= if w == 7 { 24 } else { 1 }, "{w} x {h}: {off}");
+            assert_eq!(small.get_pixel(0, 0).a, 255);
+        }
+        let mut r = Raster::new(4, 1);
+        r.set_pixel(0, 0, Rgba8::rgb(200, 100, 50));
+        assert_eq!(r.resized(1, 1, ResizeFilter::Bilinear).get_pixel(0, 0), Rgba8::new(200, 100, 50, 64));
+        // narrower and taller at once
+        assert_eq!(r.resized(2, 3, ResizeFilter::Bilinear).get_pixel(0, 2), Rgba8::new(200, 100, 50, 128));
     }
 
     #[test]
