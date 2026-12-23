@@ -4,6 +4,8 @@ All notable changes to qSketch are documented in this file.
 
 ## Unreleased
 
+- Merge Down, Merge Group, Merge Visible and Flatten Image keep every frame of an animation. They merged only the frame being shown and lost the
+  other frames' pictures.
 - **Back to Resin** finds Resin on Windows: `resin.exe` beside qSketch, in the folder Resin's installer recorded, or in Program Files
   (it needed Resin on the path before, which its installer does not do).
 

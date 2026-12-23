@@ -324,6 +324,56 @@ impl DocState {
         true
     }
 
+    /// Run `op`, which bakes layers of the current frame into one and answers
+    /// with its index, on every frame, so that layer keeps the animation.
+    /// Frames that shared all their pictures share the merged one. False, and
+    /// nothing changed, when `op` finds nothing to merge.
+    pub(crate) fn merge_every_frame(&mut self, op: impl Fn(&mut DocState) -> Option<usize>) -> bool {
+        if !self.is_animated() {
+            return op(self).is_some();
+        }
+        self.sync_cels();
+        let owners =
+            |f: usize| -> Vec<usize> { self.layers.iter().filter(|l| l.animated()).map(|l| l.cel_owner(f)).collect() };
+        let mut seen: Vec<(Vec<usize>, usize)> = Vec::new();
+        let mut cels: Vec<Cel> = Vec::new();
+        let mut merged = None;
+        for f in 0..self.frame_count() {
+            let same = seen.iter().find(|(o, _)| *o == owners(f)).map(|&(_, first)| first);
+            if let Some(first) = same.filter(|_| f != self.frame) {
+                cels.push(Cel::linked(first, self.width, self.height));
+                continue;
+            }
+            let mut one = self.clone();
+            one.set_frame(f);
+            let Some(at) = op(&mut one) else { return false };
+            cels.push(match same {
+                Some(first) => Cel::linked(first, self.width, self.height),
+                None => {
+                    seen.push((owners(f), f));
+                    // (its frame opacity and z-index are the layer's still)
+                    let l = &one.layers[at];
+                    let old = l.cels.get(l.cel_owner(f));
+                    Cel {
+                        image: l.raster.clone(),
+                        link: None,
+                        opacity: old.map_or(1.0, |c| c.opacity),
+                        z_index: old.map_or(0, |c| c.z_index),
+                    }
+                }
+            });
+            if f == self.frame {
+                merged = Some((one, at));
+            }
+        }
+        let Some((mut one, at)) = merged else { return false };
+        if one.layers[at].animated() {
+            one.layers[at].cels = cels;
+        }
+        *self = one;
+        true
+    }
+
     /// Insert a frame at `at` (clamped to the end) and make it current.
     pub fn insert_frame(&mut self, at: usize, how: NewFrame) -> usize {
         self.sync_cels();
@@ -949,6 +999,51 @@ mod tests {
         assert_eq!(d.layers[0].raster.get_pixel(1, 1), red());
         assert!(d.cel_has_pixels(0, 0));
         assert_eq!(d.cel_image(0, 0).unwrap().get_pixel(0, 0), red());
+    }
+
+    /// Merging and flattening keep the animation, not just the frame shown.
+    #[test]
+    fn merges_reach_every_frame() {
+        let mut d = DocState::new(8, 8, None);
+        d.add_layer("top", None);
+        for _ in 0..3 {
+            d.insert_frame(d.frame_count(), NewFrame::Empty);
+        }
+        for f in 0..3 {
+            d.set_frame(f);
+            d.layers[0].raster.set_pixel(f as i32, 0, red());
+            d.layers[1].raster.set_pixel(f as i32, 1, red());
+        }
+        // The last frame shows the first's pictures on both layers.
+        d.link_cels(0, &[0, 3]);
+        d.link_cels(1, &[0, 3]);
+        type Merge = fn(&mut DocState);
+        let merges: [(&str, Merge); 4] = [
+            ("down", |d| assert!(d.merge_down(1))),
+            ("visible", |d| d.merge_visible()),
+            ("flatten", |d| d.flatten()),
+            ("group", |d| {
+                let ids: Vec<_> = d.layers.iter().map(|l| l.id()).collect();
+                d.group_layers(&ids).expect("a group");
+                assert!(d.merge_down(2));
+            }),
+        ];
+        for (how, merge) in merges {
+            for shown in 0..4 {
+                let mut m = d.clone();
+                m.set_frame(shown);
+                merge(&mut m);
+                assert_eq!((m.layers.len(), m.frame, m.frame_count()), (1, shown, 4), "{how}");
+                assert_eq!(m.linked_frames(0, 0), vec![0, 3], "{how}: still linked");
+                for f in 0..4 {
+                    m.set_frame(f);
+                    let x = (f % 3) as i32;
+                    let r = &m.layers[0].raster;
+                    assert_eq!((r.get_pixel(x, 0), r.get_pixel(x, 1)), (red(), red()), "{how} at {shown}, frame {f}");
+                    assert_eq!(r.get_pixel((x + 1) % 3, 0).a, 0, "{how} at {shown}, frame {f}");
+                }
+            }
+        }
     }
 
     #[test]

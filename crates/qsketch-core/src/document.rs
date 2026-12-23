@@ -249,22 +249,28 @@ impl DocState {
 
     /// Merge layer `idx` onto the sibling below it (respecting blend
     /// mode/opacity). A group merges into one raster layer; merging onto a
-    /// group rasterizes that group first.
+    /// group rasterizes that group first. Every frame is merged.
     pub fn merge_down(&mut self, idx: usize) -> bool {
+        self.merge_every_frame(|d| d.merge_down_now(idx))
+    }
+
+    /// [`Self::merge_down`] for the pictures of the current frame; the merged
+    /// layer's index.
+    fn merge_down_now(&mut self, idx: usize) -> Option<usize> {
         if idx >= self.layers.len() {
-            return false;
+            return None;
         }
         if self.layers[idx].is_group() {
-            return self.rasterize_group(idx);
+            return self.rasterize_group_now(idx);
         }
-        let Some(below) = self.sibling_below(idx) else { return false };
+        let below = self.sibling_below(idx)?;
         // Nothing to merge into: an adjustment layer owns no pixels.
         if self.layers[below].is_adjustment() {
-            return false;
+            return None;
         }
         let idx = if self.layers[below].is_group() {
             let shrink = self.block(below).len() - 1;
-            self.rasterize_group(below);
+            self.rasterize_group_now(below);
             idx - shrink
         } else {
             idx
@@ -283,7 +289,7 @@ impl DocState {
         }
         self.layers.remove(idx);
         self.active = idx - 1;
-        true
+        Some(idx - 1)
     }
 
     /// Bake layer `top` onto layer `below` so the result looks the way the
@@ -341,8 +347,16 @@ impl DocState {
         }
     }
 
-    /// Flatten all visible layers into one `Background` layer (hidden layers are dropped).
+    /// Flatten all visible layers into one `Background` layer (hidden layers are dropped),
+    /// frame by frame.
     pub fn flatten(&mut self) {
+        self.merge_every_frame(|d| {
+            d.flatten_now();
+            Some(d.active)
+        });
+    }
+
+    fn flatten_now(&mut self) {
         let flat = crate::composite::flatten(self);
         let id = self.new_id();
         self.layers = vec![Layer::new(id, "Background", self.width, self.height).with_raster(flat)];
@@ -350,8 +364,15 @@ impl DocState {
     }
 
     /// Merge all visible layers into the active one, leaving hidden layers
-    /// (and hidden groups, intact) alone.
+    /// (and hidden groups, intact) alone. Every frame is merged.
     pub fn merge_visible(&mut self) {
+        self.merge_every_frame(|d| {
+            d.merge_visible_now();
+            Some(d.active)
+        });
+    }
+
+    fn merge_visible_now(&mut self) {
         // Unlike Flatten, the merged layer keeps what reaches off the canvas.
         let base = crate::composite::flatten_range_keep(self, 0..self.layers.len(), None);
         // Keep every hidden block; hidden layers found inside visible groups

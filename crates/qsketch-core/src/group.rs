@@ -263,11 +263,17 @@ impl DocState {
 
     /// Replace the group at `idx` and its members by one raster layer holding
     /// their composite; the new layer keeps the group's name, opacity, blend
-    /// mode and position.
+    /// mode and position. Every frame is composited.
     pub fn rasterize_group(&mut self, idx: usize) -> bool {
-        let Some(l) = self.layers.get(idx) else { return false };
+        self.merge_every_frame(|d| d.rasterize_group_now(idx))
+    }
+
+    /// [`Self::rasterize_group`] for the pictures of the current frame; the
+    /// new layer's index.
+    pub(crate) fn rasterize_group_now(&mut self, idx: usize) -> Option<usize> {
+        let l = self.layers.get(idx)?;
         if !l.is_group() {
-            return false;
+            return None;
         }
         let members = self.members(idx);
         let raster = crate::composite::flatten_range_keep(self, members.clone(), Some(l.props.id));
@@ -287,7 +293,7 @@ impl DocState {
         } else if self.active >= block.end {
             self.active -= block.len() - 1;
         }
-        true
+        Some(block.start)
     }
 
     /// Clone a block with fresh ids (parents inside the block remapped).
