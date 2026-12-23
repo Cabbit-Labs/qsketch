@@ -43,6 +43,20 @@ fn main() -> eframe::Result<()> {
     .format_timestamp_millis()
     .init();
 
+    // `qsketch --mcp`: the MCP server for agents (qsketch_mcp), a line a message on stdin and stdout until stdin
+    // ends. Before anything of the window's, which it does without; the log goes to stderr.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--mcp") {
+        let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
+        let code = match qsketch_mcp::serve(stdin.lock(), stdout.lock()) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("qsketch --mcp: {e:#}");
+                1
+            }
+        };
+        std::process::exit(code);
+    }
+
     // The brush tips and grain textures are drawn procedurally; start now so
     // they are ready by the time the window is.
     qsketch_core::tip::prewarm_builtins();

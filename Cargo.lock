@@ -2587,6 +2587,7 @@ dependencies = [
  "qsketch-3d",
  "qsketch-3d-view",
  "qsketch-core",
+ "qsketch-mcp",
  "qsketch-ui",
  "raw-window-handle",
  "rfd",
@@ -2645,6 +2646,17 @@ dependencies = [
  "tiny-skia",
  "visioncortex",
  "zip",
+]
+
+[[package]]
+name = "qsketch-mcp"
+version = "0.77.0"
+dependencies = [
+ "anyhow",
+ "data-encoding",
+ "qsketch-core",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -14,6 +14,9 @@ one small Windows-only shell extension):
   document-related. `qsketch --thumbnail in.qsk out.png size` is a
   headless entry point in the same binary (`thumbnail.rs`) that Linux file
   managers run through the freedesktop thumbnailer the tarball installs.
+- **`crates/qsketch-mcp`** — the Model Context Protocol server behind
+  `qsketch --mcp`. It depends on `qsketch-core` alone; see
+  [The MCP server](#the-mcp-server).
 - **`crates/qsketch-thumb`** — the Windows Explorer thumbnail provider, an
   in-process COM server (`IInitializeWithStream` + `IThumbnailProvider`)
   built as `qsketch_thumb.dll` with the `thumb` profile. It reads only the
@@ -356,3 +359,35 @@ showing another one. The layout —
 including floating panel windows — is serialized to JSON
 (`Workspace::to_json`, stripping document tabs, which never survive a
 restart) and stored in `Settings::layout`.
+
+## The MCP server
+
+`qsketch --mcp` (`main.rs`, before any of the window's setup) hands standard
+input and output to `qsketch_mcp::serve`: JSON-RPC, one line a message.
+
+- [`lib.rs`](../crates/qsketch-mcp/src/lib.rs) is the protocol;
+  [`tools.rs`](../crates/qsketch-mcp/src/tools.rs) the tools and their
+  schemas; [`render.rs`](../crates/qsketch-mcp/src/render.rs) the enlarged
+  pictures and their grid; [`filters.rs`](../crates/qsketch-mcp/src/filters.rs)
+  the filters by name; [`guide.md`](../crates/qsketch-mcp/src/guide.md) what an
+  agent is told (its first paragraph on connecting).
+- [`session.rs`](../crates/qsketch-mcp/src/session.rs) holds the one
+  `Document`. `Session::call` keeps the `DocState` from before (a cheap
+  clone), runs the tool, and commits one history step, or puts the state back
+  when the tool fails or panics.
+
+**Not built: a tool that shows the work in a running window.**
+[`single_instance.rs`](../crates/qsketch-app/src/single_instance.rs) already
+gives a way in: a loopback socket (its port and token in `instance.lock` in the
+config folder) that takes file paths, one a line, and answers one byte. A path
+that is already open only has its tab brought to the front, so a saved change
+does not show. A `window` tool would need:
+
+- a message that has the window take a file's new content into the document it
+  has open, as one undo step;
+- a message that hands back the window's document, unsaved changes by hand
+  included, which takes answers longer than one byte;
+- a refusal while there are such changes, until they are pulled or it is
+  forced;
+- a trait passed to `serve` for the app to implement, so that `qsketch-mcp`
+  stays free of the window's code (Resin's server does it this way).

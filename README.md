@@ -125,6 +125,45 @@ layouts or reset them.
 
 If pen pressure isn't registering, check Edit ▸ Preferences ▸ Tablet & Pen.
 
+## Agents (MCP)
+
+`qsketch --mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
+server (`crates/qsketch-mcp`): an agent such as Claude Code draws precise 2D
+art through tools, looks at it and refines it, with no window. It is for pixel
+art, sprite sheets, tiles, palettes, textures, edits to many layers or frames,
+and file conversion. To give it to Claude Code everywhere (this repository's
+`.mcp.json` already does, for sessions started here):
+
+```sh
+claude mcp add --scope user qsketch -- qsketch --mcp
+```
+
+Any other MCP client: the command `qsketch`, the argument `--mcp`.
+`cargo build -p qsketch-mcp` builds the same server alone, with none of the
+window's code.
+
+- **One document in memory**, whole pixels, (0, 0) at the top left, y down.
+  Layers go by name (`shadow *` for many), frames count from 1, colors are
+  `#rrggbb`, a name, or a letter of the palette (`a` is its first color).
+- **Drawing:** `draw_pixels` (rows of palette letters, or coordinates),
+  `draw_shape`, `fill`, `set_palette`, `select`, `transform`, `canvas`,
+  `apply_filter` (the app's filters, and a hard one-pixel outline).
+- **Structure:** `add_layer`, `set_layer`, `arrange_layers`, `frames`.
+- **Looking:** `render` answers with a PNG, enlarged, with an optional numbered
+  grid; `scene` and `read_pixels` answer in words and letters.
+- **Files:** `new_document`, `open_document`, `save_document` (`.qsk`, `.ase`,
+  `.psd`), `export` (pictures, animations, sheets, tilesets, palettes). A file
+  the session did not open or write is not replaced unless told to.
+- **Working:** `history` (undo, redo, checkpoints), `batch` (many calls as one
+  step, all or none), `guide` (conventions, recipes and advice, from
+  `crates/qsketch-mcp/src/guide.md`).
+- A tool that fails changes nothing and says what would be right.
+
+Not included: brushwork, new text, adjustment layers, layer masks and effects.
+The server does not reach a running window either; what that would take is in
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#the-mcp-server). Checked on
+Linux; not yet checked on Windows.
+
 ## Settings
 
 Preferences, brush presets, swatches, shortcuts and the panel layout are kept

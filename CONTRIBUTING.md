@@ -41,6 +41,8 @@ The workspace has these main crates:
 - `crates/qsketch-ui` — the look shared with qSketch's sibling apps: themes,
   palettes, the egui and dock styles, fonts and the Phosphor icon codepoints.
   No app state.
+- `crates/qsketch-mcp` — the MCP server behind `qsketch --mcp`, for agents: tools
+  over `qsketch-core`. No GUI or GPU code.
 - `crates/qsketch-app` — the `egui`/`eframe`/`wgpu` desktop application.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how they fit together.
@@ -50,7 +52,8 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how they fit together.
 ```sh
 cargo fmt --all
 cargo clippy -p qsketch-core --all-targets -- -D warnings
-cargo clippy -p qsketch --all-targets
+cargo clippy -p qsketch --all-targets -- -D warnings
+cargo clippy -p qsketch-mcp --all-targets -- -D warnings
 cargo test --workspace --all-targets
 ```
 

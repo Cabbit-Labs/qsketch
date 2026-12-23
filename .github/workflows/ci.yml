@@ -46,6 +46,8 @@ jobs:
         run: cargo clippy -p qsketch-core --all-targets -- -D warnings
       - name: clippy (qsketch, deny warnings)
         run: cargo clippy -p qsketch --all-targets -- -D warnings
+      - name: clippy (qsketch-mcp, deny warnings)
+        run: cargo clippy -p qsketch-mcp --all-targets -- -D warnings
       - run: cargo test --workspace --all-targets
 
   # The branch ruleset still requires a check named "clippy". The real

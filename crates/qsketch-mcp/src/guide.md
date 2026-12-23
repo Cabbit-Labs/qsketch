@@ -1,0 +1,69 @@
+qSketch is a painting and pixel-art app. This server holds one document in memory and gives you tools to draw in it exactly, look at it and refine it; nothing needs a window. It is for precise work: sprites, icons, tiles, sprite sheets, palettes, textures, edits to many layers or frames, and turning one file format into another. Work in a loop: draw a little, `render`, read the picture, fix what is off, repeat. Coordinates are whole pixels: (0, 0) is the top left one, x goes right, y goes down. Colors are `"#rrggbb"`, a name, or a letter of the document's palette. Layers go by name. Every tool answers in words what it changed; a tool that fails changes nothing and says what would be right. `history` undoes. `save_document` writes a `.qsk` the qSketch app opens; `export` writes a `.png` and other pictures. Call `guide` for recipes and advice before a first picture.
+
+## Conventions
+
+- **Pixels.** (0, 0) is the top left pixel. A rectangle is `[x, y, width, height]`: `[2, 3, 4, 1]` is the pixels x 2 to 5 of row 3. A line from `[2, 3]` to `[5, 3]` draws both ends, four pixels.
+- **Colors.** `"#rrggbb"`, `"#rrggbbaa"`, a name (`"red"`), `"transparent"`, or the palette's: its letters are `a` to `z` then `A` to `Z`, in the palette's order, and a number is an index from 0. `set_palette` with nothing given lists them.
+- **Rows of letters.** `draw_pixels` with `rows` draws a block as text. A letter is the palette's color, or what `key` says it is. `.` or a space leaves the pixel as it is; `_` clears it. `read_pixels` writes the same rows back.
+- **Drawing sets pixels.** A color replaces what is there, its transparency with it; nothing is blended. For a glaze, draw on a layer of its own and set the layer's `opacity` or `blend`.
+- **Layers** go by name, or by the id `scene` shows. A `*` in a name stands for anything. A tool with no layer named works on the active one: the last added, unless `set_layer` with `active` says otherwise.
+- **Frames** count from 1, as in the app's Timeline. A tool with no `frame` works on the one being shown; `"all"`, a list, or a tag's name reaches several at once.
+- **A selection** limits every edit to its pixels until `select` `"none"`.
+- **Angles** are degrees, clockwise.
+- **One undo step** for each edit, and for each `batch`.
+
+## Workflow
+
+1. **Size and palette first.** `new_document` with the real size (16, 24, 32, 48 or 64 for a sprite) and a `palette`: a preset or your own 6 to 16 colors.
+2. **Silhouette.** One layer, one mid color. `draw_shape` for the masses, or `draw_pixels` with `rows`. `render` and look: can you tell what it is from the shape alone?
+3. **Details on layers of their own**, by name (`body`, `face`, `sword`), so each can be redone without the others.
+4. **Shade** with the base finished: `set_layer` `alpha_locked` keeps drawing inside the shape, or `add_layer` with `clipped` above it.
+5. **`render` often**, with `grid` when places matter: it numbers the edges, so you can read a coordinate off the picture. `region` looks closer.
+6. **`save_document`** as `.qsk` to keep the layers, then `export`.
+
+`read_pixels` settles what a picture leaves unsure. `batch` runs a list of calls as one step, all or none: end it with a `render`. `history` with `checkpoint` before an experiment costs nothing.
+
+## Recipes
+
+**A small sprite.** `new_document` size `[16, 16]`, palette `["#1a1c2c", "#b13e53", "#ef7d57", "#ffcd75"]`. Draw half of it and mirror it: `draw_pixels` with `rows` and `mirror: "x"`. Then an outline: `apply_filter` `pixel_outline` with the darkest color. Leave a pixel free round the sprite for it.
+
+**An outline.** `apply_filter` `pixel_outline`: one hard pixel round what the layer shows. `inside: true` recolors the outermost pixels, when there is no room outside. The filter called `outline` is a soft one, for painted art.
+
+**A palette swap** (a red knight made blue). `set_palette` with `set: {"b": "#3b5dc9"}` and `recolor: true` changes every pixel of that color on every layer and frame. For one layer: `apply_filter` `replace_color`.
+
+**A ramp.** `set_palette` with `ramp: ["#3a1f2b", "#ffcd75", 5]` adds even steps. Shift the hue a little along it (shadows toward blue or purple, lights toward yellow): it looks better than one color made darker.
+
+**A seamless tile.** Draw it, `apply_filter` `offset` with `dx` and `dy` half its size (it wraps round), mend the seam now in the middle, and look with `render` `tiled: true`.
+
+**A tileset.** Draw the tiles on a grid (`render` with `grid: 16`), then `export` with `kind: "tileset"` and `cell: [16, 16]`: repeats, flipped ones too, are left out, and the `.csv` and `.json` say which tile goes where.
+
+**A dithered sky.** `fill` with a `gradient`, then `apply_filter` `palettize` with `pattern: "bayer4"`.
+
+**An animation.** Draw frame 1. `frames` `add` copies it; change what moves; add the next. `ms` sets the time (100 is usual; 60 to 80 is quick). `render` with `frame: "all"` shows them side by side. `frames` `tag` names a run (`walk`). `export` to `.gif` plays it; `kind: "sheet"` lays it out for a game, with a `.json`. A background that does not change: `set_layer` with `continuous: true` before adding frames, and they share its picture.
+
+**A sprite sheet, taken apart.** `open_document` with `cell: [32, 32]` makes each cell a frame.
+
+**A texture for a model** (Resin's, say). `open_document` the texture, draw on a layer added above it, and `export` over it with `overwrite: true`. Keep to the places its faces use; `render` with `grid` shows them.
+
+**Many layers at once.** Names with a `*`: `set_layer` `layers: "shadow *"`, `opacity: 0.5`; `transform` `layers: "*"`, `frame: "all"`, `by: [0, -1]`.
+
+**Another format.** `open_document`, then `save_document` with a `path` ending in `.ase`, `.psd` or `.qsk` and `copy: true`, or `export` for a flat one. The answer says what a format cannot hold.
+
+## Quality
+
+- **Few colors.** A 16 x 16 sprite needs 4 to 8. Each surface gets a base, a shadow and a light, no more.
+- **One light**, from the top left as a rule. The same side of everything is lit.
+- **No stray pixels.** A lone pixel of its own color reads as dirt, unless it is an eye or a glint.
+- **Clean lines.** A curve's steps grow or shrink evenly: runs of 1, 2, 4 and not 1, 3, 1, 4. In a one-pixel line take out the corner pixels that make it look doubled.
+- **Do not shade round the edge** in rings (pillow shading): shade by where the light falls.
+- **Outline in a dark color of the palette**, not always black; where light hits, a lighter one.
+- **Look at it at its own size** too (`render` `zoom: 1` or 2): that is how it will be seen.
+- **Turn by quarters, scale by whole numbers.** `transform` keeps the palette at any angle, but small art turned by 10 degrees needs mending by hand.
+
+## Files
+
+- `save_document`: `.qsk` keeps everything. `.ase` and `.aseprite` keep layers, frames, tags and the palette; `.psd` keeps the layers. A picture that was opened is saved as a new document, never over the picture.
+- `export`: `.png`, `.jpg`, `.webp`, `.bmp`, `.tga`, `.tiff`, `.gif`, `.apng`; a sheet, frames, a tileset; a palette as `.gpl`, `.hex`, `.pal`, `.act` or `.aco`. `scale` enlarges by whole pixels.
+- A file this session did not open or write, or that something else has changed since, is not written over unless `overwrite` is true.
+- If a person has the same `.qsk` open in the app, their window does not follow what is saved here: they open it again to see it.
+- Not here: brushes, smudging and other hand work, new text, layer masks and effects (files that have them keep them), and skeletons. Those are the app's.

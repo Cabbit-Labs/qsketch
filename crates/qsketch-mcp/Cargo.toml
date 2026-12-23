@@ -1,0 +1,21 @@
+[package]
+name = "qsketch-mcp"
+description = "qsketch's MCP server: tools for an agent to make, look at and edit precise 2D art with no window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "qsketch-mcp"
+path = "src/main.rs"
+
+[dependencies]
+qsketch-core.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+data-encoding.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
