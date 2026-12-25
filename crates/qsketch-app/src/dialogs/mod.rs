@@ -259,6 +259,8 @@ pub struct Dialogs {
     pub settings: Option<settings::SettingsDialog>,
     pub share: Option<share::ShareDialog>,
     pub liquify: Option<liquify::LiquifyDialog>,
+    /// The Liquify session that ended without OK, which Undo reopens.
+    pub liquify_aside: Option<liquify::Aside>,
     pub layer_style: Option<layer_style::LayerStyleDialog>,
     pub slice_props: Option<SlicePropsDialog>,
     pub adjustment: Option<adjustment::AdjustmentDialog>,

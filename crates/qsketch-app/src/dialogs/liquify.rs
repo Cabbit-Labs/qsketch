@@ -1,6 +1,11 @@
 //! Filter ▸ Liquify: push, twirl, pinch and bloat the picture with a brush,
 //! previewed live in the working state (like the other filter dialogs), and
 //! committed as one "Liquify" step on OK.
+//!
+//! A session can be many minutes of work, so nothing but OK, Cancel and Reset
+//! may throw it away. An edit that leaves pixels alone goes `beneath` it and
+//! the session stays open. Any other edit `land`s it first as a step of its
+//! own, and Undo then goes back into the session (see [`Aside`]).
 
 use egui::{Context, RichText};
 use qsketch_core::filter::liquify::Field;
@@ -65,13 +70,40 @@ pub struct LiquifyDialog {
     last: Option<Pt>,
     /// The field differs from the picture on screen.
     stale: Option<IRect>,
+    /// The animation frame the bases are from.
+    frame: usize,
+    /// Undo reopened this session, which had ended this way: Redo leads out of
+    /// it again while its strokes number this many and none is new.
+    way_out: Option<(usize, Ended)>,
+    /// Undo took back a Cancel, and nothing was drawn since: the next Cancel
+    /// is final, or Undo could never get past it.
+    uncanceled: bool,
+}
+
+/// How a session ended without OK.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ended {
+    /// Another edit landed it, as the history step with this id.
+    Landed(u64),
+    /// Something was committed over the preview, or the history moved away
+    /// from under it.
+    Covered,
+    /// Cancel. Undo takes it back until another edit follows: the id of the
+    /// newest history step then.
+    Canceled(u64),
+}
+
+/// The last session that ended without OK, for Undo to go back into.
+pub struct Aside {
+    dialog: LiquifyDialog,
+    ended: Ended,
 }
 
 pub fn open(state: &mut AppState) {
-    state.settle();
-    if state.dialogs.liquify.is_some() {
+    if state.dialogs.liquify.as_ref().is_some_and(|d| state.active_doc == Some(d.doc)) {
         return;
     }
+    state.settle();
     let Some(entry) = state.active() else { return };
     let ids = entry.target_layer_ids();
     let s = entry.doc.state();
@@ -95,7 +127,202 @@ pub fn open(state: &mut AppState) {
         base: entry.doc.history.current_id(),
         last: None,
         stale: None,
+        frame: entry.doc.frame(),
+        way_out: None,
+        uncanceled: false,
     });
+}
+
+/// End the session because of another edit: its work becomes a "Liquify" step,
+/// the way a floating paste lands, and Undo goes back into the session.
+pub fn land(state: &mut AppState) {
+    let Some(mut d) = close(state) else { return };
+    let Some(e) = state.doc_mut(d.doc) else { return };
+    let ended = if e.doc.history.current_id() != d.base {
+        Ended::Covered
+    } else if d.field.is_identity() {
+        e.doc.revert_working();
+        return;
+    } else {
+        e.doc.commit("Liquify");
+        Ended::Landed(e.doc.history.current_id())
+    };
+    d.uncanceled = false;
+    state.dialogs.liquify_aside = Some(Aside { dialog: d, ended });
+    if ended != Ended::Covered {
+        state.toasts.push(Level::Info, "Liquify was applied. Undo goes back into it.");
+    }
+}
+
+/// [`land`] the session when it is on `doc_id`.
+pub fn land_on(state: &mut AppState, doc_id: DocId) {
+    if is_on(state, doc_id) {
+        land(state);
+    }
+}
+
+pub fn is_on(state: &AppState, doc_id: DocId) -> bool {
+    state.dialogs.liquify.as_ref().is_some_and(|d| d.doc == doc_id)
+}
+
+/// End the session before the History panel moves to another step. With steps
+/// ahead to redo, landing would drop them (one may be where the user is going),
+/// so the session is put aside at its base instead.
+pub fn make_way(state: &mut AppState, doc_id: DocId) {
+    if !is_on(state, doc_id) {
+        return;
+    }
+    if !state.doc(doc_id).is_some_and(|e| e.doc.can_redo()) {
+        return land(state);
+    }
+    let Some(d) = close(state) else { return };
+    if let Some(e) = state.doc_mut(doc_id) {
+        e.doc.revert_working();
+    }
+    if !d.field.is_identity() {
+        let label = "Liquify was put aside. Going back to this step in the history reopens it.";
+        state.dialogs.liquify_aside = Some(Aside { dialog: d, ended: Ended::Covered });
+        state.toasts.push(Level::Info, label);
+    }
+}
+
+/// Take the dialog down, with any drag in it finished.
+fn close(state: &mut AppState) -> Option<LiquifyDialog> {
+    let mut d = state.dialogs.liquify.take()?;
+    d.last = None;
+    d.field.end_stroke();
+    if matches!(state.session, Some(crate::tools::ToolSession::Liquify)) {
+        state.cancel_session();
+    }
+    Some(d)
+}
+
+/// Run `f`, an edit of `doc_id` that changes no pixels (a layer's opacity or
+/// name, the selection), without ending the session: the step it commits holds
+/// the layers as they were before the warp, and the preview goes back on.
+pub fn beneath(state: &mut AppState, doc_id: DocId, f: impl FnOnce(&mut AppState)) {
+    if !is_on(state, doc_id) {
+        return f(state);
+    }
+    let Some(mut d) = state.dialogs.liquify.take() else { return };
+    let mut warped: Vec<(LayerId, Raster)> = Vec::new();
+    if let Some(e) = state.doc_mut(doc_id) {
+        for (id, base) in &d.bases {
+            if let Some(l) = e.doc.state_mut().layers.iter_mut().find(|l| l.props.id == *id) {
+                warped.push((*id, std::mem::replace(&mut l.raster, base.clone())));
+            }
+        }
+    }
+    f(state);
+    let Some(e) = state.doc_mut(doc_id) else { return };
+    let s = e.doc.state_mut();
+    let kept = d.bases.iter().all(|(id, base)| s.layer_by_id(*id).is_some_and(|l| same_tiles(&l.raster, base)));
+    if !kept {
+        // It did change pixels: the preview no longer fits them.
+        state.dialogs.liquify_aside = Some(Aside { dialog: d, ended: Ended::Covered });
+        return;
+    }
+    for (id, raster) in warped {
+        if let Some(i) = s.index_of(id) {
+            s.layers[i].raster = raster;
+        }
+    }
+    let now = e.doc.history.current_id();
+    if now != d.base {
+        d.base = now;
+        // (the steps Redo would have led to are gone)
+        d.way_out = None;
+    }
+    state.dialogs.liquify = Some(d);
+}
+
+fn same_tiles(a: &Raster, b: &Raster) -> bool {
+    (a.width(), a.height(), a.tile_count()) == (b.width(), b.height(), b.tile_count())
+        && (0..a.tile_count()).all(|i| a.tile_ptr_eq(b, i))
+}
+
+/// After Undo: back at the step where another edit ended a session, the
+/// session goes on.
+pub fn resume(state: &mut AppState) {
+    let Some(a) = state.dialogs.liquify_aside.as_ref() else { return };
+    let (doc, base, ended) = (a.dialog.doc, a.dialog.base, a.ended);
+    if state.active_doc != Some(doc) || state.dialogs.liquify.is_some() {
+        return;
+    }
+    let Some(e) = state.doc_mut(doc) else { return };
+    let at = e.doc.history.current_id();
+    match ended {
+        Ended::Canceled(_) => return,
+        // The step it landed as is the session's picture: go on to its base.
+        Ended::Landed(step) if at == step => {
+            e.doc.undo();
+        }
+        _ => {}
+    }
+    reopen(state, base);
+}
+
+/// After a jump in the History panel: a session that was put aside goes on at
+/// its base. (One that landed is a step of its own there, to look at.)
+pub fn resume_after_jump(state: &mut AppState) {
+    if state.dialogs.liquify_aside.as_ref().is_some_and(|a| a.ended == Ended::Covered) {
+        resume(state);
+    }
+}
+
+/// Undo right after Cancel. True when it brought the session back.
+pub fn uncancel(state: &mut AppState) -> bool {
+    if !can_uncancel(state) {
+        return false;
+    }
+    let Some(base) = state.dialogs.liquify_aside.as_ref().map(|a| a.dialog.base) else { return false };
+    reopen(state, base)
+}
+
+fn can_uncancel(state: &AppState) -> bool {
+    let Some(Aside { dialog: d, ended: Ended::Canceled(newest) }) = state.dialogs.liquify_aside.as_ref() else {
+        return false;
+    };
+    state.dialogs.liquify.is_none()
+        && state.active_doc == Some(d.doc)
+        && state.doc(d.doc).is_some_and(|e| {
+            let h = &e.doc.history;
+            h.current_id() == d.base && h.entries().last().is_some_and(|x| x.id == *newest)
+        })
+}
+
+/// Put the session that was put aside back up, if the document is at its base.
+fn reopen(state: &mut AppState, base: u64) -> bool {
+    let Some(a) = state.dialogs.liquify_aside.take() else { return false };
+    let Some(e) = state.doc_mut(a.dialog.doc).filter(|e| e.doc.history.current_id() == base) else {
+        state.dialogs.liquify_aside = Some(a);
+        return false;
+    };
+    let mut d = a.dialog;
+    e.doc.set_frame(d.frame);
+    e.sel_outline = None;
+    d.uncanceled = matches!(a.ended, Ended::Canceled(_));
+    d.way_out = (!d.uncanceled && e.doc.can_redo()).then(|| (d.field.undo_steps(), a.ended));
+    state.dialogs.liquify = Some(d);
+    render_all(state);
+    true
+}
+
+/// Forget the session put aside once the history no longer has its place.
+fn forget_lost(state: &mut AppState) {
+    let Some(a) = state.dialogs.liquify_aside.as_ref() else { return };
+    let has = |id: u64| state.doc(a.dialog.doc).is_some_and(|e| e.doc.history.entries().iter().any(|x| x.id == id));
+    let kept = has(a.dialog.base)
+        && match a.ended {
+            Ended::Landed(step) => has(step),
+            Ended::Covered => true,
+            Ended::Canceled(newest) => {
+                state.doc(a.dialog.doc).is_some_and(|e| e.doc.history.entries().last().is_some_and(|x| x.id == newest))
+            }
+        };
+    if !kept {
+        state.dialogs.liquify_aside = None;
+    }
 }
 
 /// Canvas input while the dialog is open: brush edits to the field.
@@ -125,6 +352,8 @@ pub fn handle(state: &mut AppState, doc_id: DocId, ev: CanvasEvent) {
     match ev {
         CanvasEvent::Press(inp) if inp.button == egui::PointerButton::Primary => {
             d.last = Some(inp.doc);
+            d.way_out = None;
+            d.uncanceled = false;
             d.field.begin_stroke();
             if d.tool != LiquifyTool::Push {
                 apply(d, &inp, Pt::new(0.0, 0.0));
@@ -171,10 +400,19 @@ pub fn handle(state: &mut AppState, doc_id: DocId, ev: CanvasEvent) {
 }
 
 /// Edit ▸ Undo / Redo while the dialog is open: the last stroke, not the whole
-/// session (which Cancel and Reset are for). `None` when no dialog is up.
+/// session (which Cancel and Reset are for). Right after Cancel, Undo is there
+/// to take it back. `None` when neither is so.
 pub fn undo_state(state: &AppState) -> Option<(bool, bool)> {
+    if can_uncancel(state) {
+        return Some((true, state.active().is_some_and(|e| e.doc.can_redo())));
+    }
     let d = state.dialogs.liquify.as_ref().filter(|d| state.active_doc == Some(d.doc))?;
-    Some((d.field.can_undo(), d.field.can_redo()))
+    Some((d.field.can_undo(), d.field.can_redo() || leads_out(d)))
+}
+
+/// Whether Redo leaves the session, for the edit that Undo came back from.
+fn leads_out(d: &LiquifyDialog) -> bool {
+    d.last.is_none() && d.way_out.is_some_and(|(strokes, _)| strokes == d.field.undo_steps())
 }
 
 /// Ctrl+Z with the dialog open. True when the dialog took it (even with
@@ -186,7 +424,20 @@ pub fn undo(state: &mut AppState) -> bool {
 
 /// Ctrl+Shift+Z / Ctrl+Y with the dialog open; see `undo`.
 pub fn redo(state: &mut AppState) -> bool {
-    step(state, Field::redo)
+    if !state.dialogs.liquify.as_ref().is_some_and(|d| state.active_doc == Some(d.doc) && leads_out(d)) {
+        return step(state, Field::redo);
+    }
+    let Some(d) = close(state) else { return true };
+    let Some(e) = state.doc_mut(d.doc) else { return true };
+    // Past the step it landed as, to the edit it landed for.
+    let ended = d.way_out.map_or(Ended::Covered, |(_, ended)| ended);
+    e.doc.redo();
+    if matches!(ended, Ended::Landed(_)) {
+        e.doc.redo();
+    }
+    e.sel_outline = None;
+    state.dialogs.liquify_aside = Some(Aside { dialog: d, ended });
+    true
 }
 
 fn step(state: &mut AppState, f: fn(&mut Field) -> Option<IRect>) -> bool {
@@ -229,12 +480,16 @@ fn render_all(state: &mut AppState) {
     }
 }
 
-/// Take the preview off the working state (used by `settle` and Cancel).
-pub fn revert(state: &mut AppState) {
-    if let Some(d) = state.dialogs.liquify.take() {
-        if let Some(e) = state.docs.iter_mut().find(|x| x.id == d.doc) {
-            e.doc.revert_working();
-        }
+/// Cancel: take the preview off. The work is kept aside, so that Undo brings it
+/// back if Cancel was a slip.
+fn cancel(state: &mut AppState) {
+    let Some(d) = close(state) else { return };
+    let Some(e) = state.doc_mut(d.doc) else { return };
+    e.doc.revert_working();
+    let newest = e.doc.history.entries().last().map_or(d.base, |x| x.id);
+    if !d.field.is_identity() && !d.uncanceled {
+        state.dialogs.liquify_aside = Some(Aside { dialog: d, ended: Ended::Canceled(newest) });
+        state.toasts.push(Level::Info, "Liquify canceled. Undo brings it back.");
     }
 }
 
@@ -252,16 +507,19 @@ pub fn draw_overlay(state: &AppState, doc_id: DocId, painter: &egui::Painter) {
 }
 
 pub fn show(ctx: &Context, state: &mut AppState) {
+    forget_lost(state);
     let Some(d) = state.dialogs.liquify.as_mut() else { return };
-    // Something else committed underneath (a layer change, undo): the
-    // preview's base is gone, so the session ends.
+    // Something else was committed over the preview, which is in that step now:
+    // the session ends, and undoing the step goes back into it.
     let now_base = state.docs.iter().find(|e| e.id == d.doc).map(|e| e.doc.history.current_id());
     if now_base != Some(d.base) {
-        state.dialogs.liquify = None;
+        if let Some(d) = close(state).filter(|_| now_base.is_some()) {
+            state.dialogs.liquify_aside = Some(Aside { dialog: d, ended: Ended::Covered });
+        }
         return;
     }
     let p = state.settings.ui.palette();
-    let (mut ok, mut cancel, mut reset, mut open) = (false, false, false, true);
+    let (mut ok, mut canceled, mut reset, mut open) = (false, false, false, true);
     let screen = ctx.content_rect();
     let palette = state.settings.ui.palette();
     egui::Window::new("Liquify")
@@ -274,10 +532,12 @@ pub fn show(ctx: &Context, state: &mut AppState) {
         .show(ctx, |ui| {
             ui.set_width(320.0);
             if crate::ui::chrome::window_header(ui, &palette, "Liquify") {
-                cancel = true;
+                canceled = true;
             }
             ui.label(
-                RichText::new("Drag on the canvas to warp the picture. Nothing is written until OK.").weak().small(),
+                RichText::new("Drag on the canvas to warp the picture. You can change layer opacity meanwhile.")
+                    .weak()
+                    .small(),
             );
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
@@ -320,7 +580,7 @@ pub fn show(ctx: &Context, state: &mut AppState) {
                         ok = true;
                     }
                     if ui.button("Cancel").clicked() {
-                        cancel = true;
+                        canceled = true;
                     }
                 });
             });
@@ -332,6 +592,7 @@ pub fn show(ctx: &Context, state: &mut AppState) {
     if reset {
         if let Some(d) = state.dialogs.liquify.as_mut() {
             d.field.reset();
+            d.way_out = None;
         }
         render_all(state);
     }
@@ -344,8 +605,8 @@ pub fn show(ctx: &Context, state: &mut AppState) {
                 e.doc.commit("Liquify");
             }
         }
-    } else if cancel || !open {
-        revert(state);
+    } else if canceled || !open {
+        cancel(state);
     }
 }
 
@@ -419,5 +680,231 @@ mod tests {
         state.add_document(Document::new(8, 8, None, "t".to_string()));
         assert!(!undo(&mut state));
         assert!(!redo(&mut state));
+    }
+
+    /// A white picture with a red bar, Liquify open on it and two strokes made.
+    fn at_work() -> (AppState, DocId, Vec<Rgba8>, Vec<Rgba8>) {
+        let mut state = AppState::new(crate::settings::Settings::default());
+        let mut doc = Document::new(80, 80, Some(Rgba8::WHITE), "t".to_string());
+        for x in 20..30 {
+            doc.state_mut().layers[0].raster.set_pixel(x, 40, Rgba8::new(255, 0, 0, 255));
+        }
+        doc.commit("Dot");
+        let id = state.add_document(doc);
+        let original = pixels(&state, id);
+        open(&mut state);
+        stroke(&mut state, id, (25.0, 40.0), (45.0, 40.0));
+        stroke(&mut state, id, (50.0, 40.0), (70.0, 40.0));
+        let warped = pixels(&state, id);
+        assert_ne!(warped, original);
+        (state, id, original, warped)
+    }
+
+    /// Edit ▸ Undo, as the app runs it.
+    fn ctrl_z(state: &mut AppState) {
+        if undo(state) || uncancel(state) {
+            return;
+        }
+        if state.active_mut().is_some_and(|e| e.doc.undo()) {
+            resume(state);
+        }
+    }
+
+    fn set_opacity(state: &mut AppState, id: DocId, opacity: f32) {
+        beneath(state, id, |state| {
+            state.settle();
+            let e = state.doc_mut(id).unwrap();
+            e.doc.state_mut().layers[0].props.opacity = opacity;
+            e.doc.commit("Layer Properties");
+        });
+    }
+
+    fn new_layer(state: &mut AppState, id: DocId) {
+        state.settle();
+        let e = state.doc_mut(id).unwrap();
+        e.doc.state_mut().add_layer("New", None);
+        e.doc.commit("New Layer");
+    }
+
+    fn labels(state: &AppState, id: DocId) -> Vec<String> {
+        state.doc(id).unwrap().doc.history.entries().iter().map(|e| e.label.clone()).collect()
+    }
+
+    fn is_open(state: &AppState) -> bool {
+        state.dialogs.liquify.is_some()
+    }
+
+    #[test]
+    fn a_change_of_opacity_keeps_the_session_and_its_work() {
+        let (mut state, id, original, warped) = at_work();
+        set_opacity(&mut state, id, 0.5);
+        assert!(is_open(&state) && pixels(&state, id) == warped, "the warp is still up");
+        assert_eq!(state.doc(id).unwrap().doc.state().layers[0].props.opacity, 0.5);
+        // its undo step holds the picture as it was, not the preview
+        let kept = &state.doc(id).unwrap().doc.history.current().layers[0];
+        assert_eq!((kept.props.opacity, kept.raster.get_pixel(25, 40)), (0.5, original[25]));
+        // it goes on: strokes, their undo, and one step at the end
+        stroke(&mut state, id, (25.0, 40.0), (25.0, 60.0));
+        assert_ne!(pixels(&state, id), warped);
+        ctrl_z(&mut state);
+        assert_eq!(pixels(&state, id), warped);
+        state.settle();
+        assert_eq!(labels(&state, id), ["New", "Dot", "Layer Properties", "Liquify"]);
+        assert_eq!(pixels(&state, id), warped);
+    }
+
+    #[test]
+    fn another_edit_lands_the_work_and_undo_goes_back_into_it() {
+        let (mut state, id, original, warped) = at_work();
+        new_layer(&mut state, id);
+        assert!(!is_open(&state));
+        assert_eq!(pixels(&state, id), warped, "nothing is lost");
+        assert_eq!(labels(&state, id), ["New", "Dot", "Liquify", "New Layer"]);
+        assert!(state.doc(id).unwrap().doc.is_modified());
+
+        ctrl_z(&mut state);
+        assert!(is_open(&state), "one undo is back in Liquify");
+        assert_eq!(state.doc(id).unwrap().doc.state().layers.len(), 1);
+        assert_eq!(pixels(&state, id), warped);
+        assert_eq!(undo_state(&state), Some((true, true)));
+        // strokes back and forth, then out again with Redo
+        ctrl_z(&mut state);
+        assert_ne!(pixels(&state, id), warped);
+        ctrl_z(&mut state);
+        assert_eq!(pixels(&state, id), original);
+        for _ in 0..2 {
+            assert!(redo(&mut state) && is_open(&state));
+        }
+        assert_eq!(pixels(&state, id), warped);
+        assert!(redo(&mut state) && !is_open(&state));
+        assert_eq!(state.doc(id).unwrap().doc.state().layers.len(), 2, "the new layer is back");
+        ctrl_z(&mut state);
+        assert!(is_open(&state) && pixels(&state, id) == warped);
+        // a new stroke closes the way out; the steps ahead go when it lands
+        stroke(&mut state, id, (25.0, 40.0), (25.0, 60.0));
+        assert_eq!(undo_state(&state), Some((true, false)));
+        assert!(redo(&mut state) && is_open(&state));
+        state.settle();
+        assert_eq!(labels(&state, id), ["New", "Dot", "Liquify"]);
+    }
+
+    #[test]
+    fn undo_takes_back_a_cancel_once() {
+        let (mut state, id, original, warped) = at_work();
+        cancel(&mut state);
+        assert!(!is_open(&state) && pixels(&state, id) == original);
+        assert_eq!(undo_state(&state), Some((true, false)));
+        ctrl_z(&mut state);
+        assert!(is_open(&state) && pixels(&state, id) == warped);
+        // canceled again with nothing new in it, it is gone, and Undo goes on
+        cancel(&mut state);
+        assert_eq!(undo_state(&state), None);
+        ctrl_z(&mut state);
+        assert!(!is_open(&state));
+        assert_eq!(state.doc(id).unwrap().doc.history.cursor(), 0);
+    }
+
+    #[test]
+    fn new_work_after_a_canceled_cancel_can_be_brought_back_too() {
+        let (mut state, id, original, _) = at_work();
+        cancel(&mut state);
+        ctrl_z(&mut state);
+        stroke(&mut state, id, (25.0, 40.0), (25.0, 60.0));
+        let more = pixels(&state, id);
+        cancel(&mut state);
+        assert_eq!(pixels(&state, id), original);
+        ctrl_z(&mut state);
+        assert!(is_open(&state) && pixels(&state, id) == more);
+    }
+
+    #[test]
+    fn an_edit_after_cancel_leaves_undo_to_that_edit() {
+        let (mut state, id, original, _) = at_work();
+        cancel(&mut state);
+        new_layer(&mut state, id);
+        assert_eq!(undo_state(&state), None);
+        ctrl_z(&mut state);
+        assert!(!is_open(&state) && pixels(&state, id) == original);
+        assert_eq!(state.doc(id).unwrap().doc.state().layers.len(), 1);
+    }
+
+    /// A step committed without `settle` has the preview in it. The dialog
+    /// goes, and undoing the step brings back the session.
+    #[test]
+    fn a_commit_over_the_preview_can_be_undone_into_the_session() {
+        let (mut state, id, _, warped) = at_work();
+        state.doc_mut(id).unwrap().doc.commit("Slice");
+        let ctx = Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show(&ui.ctx().clone(), &mut state));
+        out.textures_delta.clear();
+        assert!(!is_open(&state) && pixels(&state, id) == warped);
+        ctrl_z(&mut state);
+        assert!(is_open(&state) && pixels(&state, id) == warped);
+        assert!(redo(&mut state) && !is_open(&state));
+        assert_eq!(labels(&state, id)[state.doc(id).unwrap().doc.history.cursor()], "Slice");
+    }
+
+    #[test]
+    fn the_history_panel_loses_neither_the_work_nor_the_steps_ahead() {
+        let (mut state, id, original, warped) = at_work();
+        // nothing ahead: the work is a step of its own
+        make_way(&mut state, id);
+        assert_eq!(labels(&state, id), ["New", "Dot", "Liquify"]);
+        // steps ahead: they stay, and the session waits at its base
+        state.doc_mut(id).unwrap().doc.jump_to(1);
+        open(&mut state);
+        stroke(&mut state, id, (25.0, 40.0), (45.0, 40.0));
+        stroke(&mut state, id, (50.0, 40.0), (70.0, 40.0));
+        make_way(&mut state, id);
+        assert_eq!(labels(&state, id), ["New", "Dot", "Liquify"]);
+        assert!(!is_open(&state) && pixels(&state, id) == original);
+        state.doc_mut(id).unwrap().doc.jump_to(2);
+        resume_after_jump(&mut state);
+        assert!(!is_open(&state));
+        state.doc_mut(id).unwrap().doc.jump_to(1);
+        resume_after_jump(&mut state);
+        assert!(is_open(&state) && pixels(&state, id) == warped);
+    }
+
+    #[test]
+    fn the_session_goes_on_in_its_own_frame() {
+        let (mut state, id, original, warped) = at_work();
+        cancel(&mut state);
+        let e = state.doc_mut(id).unwrap();
+        e.doc.state_mut().insert_frame(1, qsketch_core::anim::NewFrame::Duplicate(0));
+        e.doc.commit("New Frame");
+        e.doc.set_frame(0);
+        open(&mut state);
+        stroke(&mut state, id, (25.0, 40.0), (45.0, 40.0));
+        stroke(&mut state, id, (50.0, 40.0), (70.0, 40.0));
+        crate::anim::set_frame(&mut state, id, 1, false);
+        assert!(!is_open(&state) && pixels(&state, id) == original, "the other frame is as it was");
+        ctrl_z(&mut state);
+        assert!(is_open(&state) && state.doc(id).unwrap().doc.frame() == 0);
+        assert_eq!(pixels(&state, id), warped);
+    }
+
+    #[test]
+    fn a_session_with_nothing_in_it_leaves_nothing() {
+        let (mut state, id, original, _) = at_work();
+        ctrl_z(&mut state);
+        ctrl_z(&mut state);
+        new_layer(&mut state, id);
+        assert_eq!(labels(&state, id), ["New", "Dot", "New Layer"]);
+        assert_eq!(pixels(&state, id), original);
+        assert!(state.dialogs.liquify_aside.is_none());
+    }
+
+    #[test]
+    fn an_edit_in_another_tab_lands_it_and_undo_there_is_its_own() {
+        let (mut state, id, _, warped) = at_work();
+        let other = state.add_document(Document::new(8, 8, None, "other".to_string()));
+        new_layer(&mut state, other);
+        assert!(!is_open(&state) && pixels(&state, id) == warped);
+        ctrl_z(&mut state);
+        assert!(!is_open(&state) && state.doc(other).unwrap().doc.state().layers.len() == 1);
+        state.active_doc = Some(id);
+        ctrl_z(&mut state);
+        assert!(is_open(&state) && pixels(&state, id) == warped);
     }
 }

@@ -8,6 +8,9 @@ All notable changes to qSketch are documented in this file.
   bar, and its own size and settings.
 - The **Square** tip with anti-aliasing off is exact: an N px one marks N × N pixels and its lines step along the pixel grid, like the round
   tip's. It used to come out about a tenth smaller than its size.
+- **Liquify** no longer loses its work to other edits. Changing a layer's opacity, blend mode, locks, name or place, or the selection, leaves it
+  open with the warp in place; moving the opacity slider used to throw every stroke away. Any other edit applies the work first, as an undo step
+  of its own, and Undo goes back into Liquify with its strokes. Undo also takes back a Cancel, and closing the file or quitting asks first.
 - `B` swaps between the Brush and the Pencil, and from any other tool goes back to the one of the two used last.
 - The Pencil and the Pixel Eraser show the exact point the pointer is at, inside the pixels they outline.
 - `Ctrl+PageDown` and `Ctrl+PageUp` step through the open tabs in the order they are shown, Home included (Window ▸ Next Tab / Previous Tab).

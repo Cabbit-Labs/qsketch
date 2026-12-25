@@ -514,7 +514,9 @@ impl AppState {
 
     /// Land every edit still in flight before the document is changed under
     /// it: the stroke in progress is dropped, floating pixels (a paste or a
-    /// transform) and a text placement are committed. The three each hold a
+    /// transform), a text placement and Liquify are committed. (An edit that
+    /// changes no pixels goes `liquify::beneath` instead, and Liquify stays
+    /// open.) They each hold a
     /// layer *index* and render their preview into the working state, so an
     /// action that edits the layer list or commits while they are up would
     /// point them at the wrong layer and snapshot the preview into history —
@@ -531,7 +533,8 @@ impl AppState {
                 }
             }
         }
-        crate::dialogs::liquify::revert(self);
+        // Liquify's preview is work, not a setting: it becomes a step.
+        crate::dialogs::liquify::land(self);
         self.cancel_session();
         crate::tools::floating::commit(self);
         crate::tools::text::commit(self);

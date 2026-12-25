@@ -93,6 +93,11 @@ impl Field {
         !self.undo.is_empty()
     }
 
+    /// How many strokes `undo` can take back.
+    pub fn undo_steps(&self) -> usize {
+        self.undo.len()
+    }
+
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }

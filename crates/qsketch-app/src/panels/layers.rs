@@ -942,37 +942,40 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) {
     if reorder.is_none() && rename_target.is_none() && !changed_props {
         return;
     }
-    state.settle();
-    let Some(entry) = state.doc_mut(doc_id) else { return };
-    let s = entry.doc.state_mut();
-    if let Some((from, to, parent)) = reorder {
-        let before: Vec<LayerId> = s.layers.iter().map(|l| l.props.id).collect();
-        let parents: Vec<Option<LayerId>> = s.layers.iter().map(|l| l.props.parent).collect();
-        s.move_block(from, to, parent);
-        let after: Vec<LayerId> = s.layers.iter().map(|l| l.props.id).collect();
-        let parents_after: Vec<Option<LayerId>> = s.layers.iter().map(|l| l.props.parent).collect();
-        if before != after || parents != parents_after {
+    // None of them changes a pixel, so Liquify stays open over them.
+    crate::dialogs::liquify::beneath(state, doc_id, |state| {
+        state.settle();
+        let Some(entry) = state.doc_mut(doc_id) else { return };
+        let s = entry.doc.state_mut();
+        if let Some((from, to, parent)) = reorder {
+            let before: Vec<LayerId> = s.layers.iter().map(|l| l.props.id).collect();
+            let parents: Vec<Option<LayerId>> = s.layers.iter().map(|l| l.props.parent).collect();
+            s.move_block(from, to, parent);
+            let after: Vec<LayerId> = s.layers.iter().map(|l| l.props.id).collect();
+            let parents_after: Vec<Option<LayerId>> = s.layers.iter().map(|l| l.props.parent).collect();
+            if before != after || parents != parents_after {
+                entry.doc.mark_all_dirty();
+                entry.doc.commit("Reorder Layers");
+            }
+        } else if let Some((id, name)) = rename_target {
+            let name = name.trim().to_string();
+            let i = s.layers.iter().position(|l| l.props.id == id);
+            if let Some(i) = i.filter(|_| !name.is_empty()) {
+                if s.layers[i].props.name != name {
+                    s.layers[i].props.name = name;
+                    let label = if s.layers[i].is_group() { "Rename Group" } else { "Rename Layer" };
+                    entry.doc.commit(label);
+                }
+            }
+        } else if changed_props {
             entry.doc.mark_all_dirty();
-            entry.doc.commit("Reorder Layers");
-        }
-    } else if let Some((id, name)) = rename_target {
-        let name = name.trim().to_string();
-        let i = s.layers.iter().position(|l| l.props.id == id);
-        if let Some(i) = i.filter(|_| !name.is_empty()) {
-            if s.layers[i].props.name != name {
-                s.layers[i].props.name = name;
-                let label = if s.layers[i].is_group() { "Rename Group" } else { "Rename Layer" };
-                entry.doc.commit(label);
+            // Coalesce slider drags: commit when the pointer is released.
+            let dragging = ctx.input(|i| i.pointer.any_down());
+            if !dragging {
+                entry.doc.commit("Layer Properties");
             }
         }
-    } else if changed_props {
-        entry.doc.mark_all_dirty();
-        // Coalesce slider drags: commit when the pointer is released.
-        let dragging = ctx.input(|i| i.pointer.any_down());
-        if !dragging {
-            entry.doc.commit("Layer Properties");
-        }
-    }
+    });
 }
 
 /// The toolbar under the list, exactly [`FOOTER_H`] tall.
@@ -1052,5 +1055,70 @@ mod tests {
                 assert!(panel.contains_rect(r), "{r:?} sticks out of a panel {height} tall");
             }
         }
+    }
+
+    /// The opacity slider, with Liquify open: the layer changes and the warp
+    /// stays up. It used to go back to the untouched picture.
+    #[test]
+    fn the_opacity_slider_leaves_liquify_open() {
+        use crate::tools::{CanvasEvent, CanvasInput};
+        let mut state = AppState::new(crate::settings::Settings::default());
+        let mut doc = qsketch_core::Document::new(80, 80, Some(qsketch_core::Rgba8::WHITE), "doc");
+        for x in 20..30 {
+            doc.state_mut().layers[0].raster.set_pixel(x, 40, qsketch_core::Rgba8::new(255, 0, 0, 255));
+        }
+        doc.commit("Dot");
+        let id = state.add_document(doc);
+        let at = |x: f32| CanvasInput {
+            doc: qsketch_core::Pt::new(x, 40.0),
+            screen: egui::pos2(x, 40.0),
+            pressure: 1.0,
+            mods: egui::Modifiers::NONE,
+            button: egui::PointerButton::Primary,
+        };
+        let look = |state: &AppState| {
+            let l = &state.doc(id).unwrap().doc.state().layers[0];
+            (l.props.opacity, (0..80).map(|x| l.raster.get_pixel(x, 40)).collect::<Vec<_>>())
+        };
+        let original = look(&state).1;
+        crate::dialogs::liquify::open(&mut state);
+        for ev in [CanvasEvent::Press(at(25.0)), CanvasEvent::Drag(at(45.0)), CanvasEvent::Release(at(45.0))] {
+            crate::dialogs::liquify::handle(&mut state, id, ev);
+        }
+        let warped = look(&state).1;
+        assert_ne!(warped, original);
+
+        let ctx = egui::Context::default();
+        crate::ui::theme::install_fonts(&ctx, false);
+        let panel = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(300.0, 400.0));
+        let frame = |state: &mut AppState, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |root| {
+                let mut child = root.new_child(egui::UiBuilder::new().max_rect(panel));
+                ui(&mut child, state);
+            });
+            out.textures_delta.clear();
+        };
+        // the slider is somewhere in the first row: press along it until one takes
+        for x in (150..300).step_by(10) {
+            let pos = egui::pos2(x as f32, 22.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(&mut state, vec![egui::Event::PointerMoved(pos)]);
+            frame(&mut state, vec![button(true)]);
+            frame(&mut state, vec![egui::Event::PointerMoved(pos + egui::vec2(3.0, 0.0))]);
+            assert_eq!(look(&state).1, warped, "mid-drag");
+            frame(&mut state, vec![button(false)]);
+            frame(&mut state, vec![]);
+            if look(&state).0 < 1.0 {
+                break;
+            }
+        }
+        assert!(look(&state).0 < 1.0, "no press reached the slider");
+        assert!(crate::dialogs::liquify::is_on(&state, id), "the session is open");
+        assert_eq!(look(&state).1, warped, "with its work");
     }
 }

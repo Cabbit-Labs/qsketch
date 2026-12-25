@@ -275,6 +275,8 @@ impl QSketchApp {
         }
         // Quit flow: close documents one at a time, confirming as needed.
         if self.state.quit_requested && !self.state.dialogs.confirming_close() {
+            // Liquify at work is an unsaved change too.
+            dialogs::liquify::land(&mut self.state);
             match self
                 .state
                 .docs
@@ -305,6 +307,8 @@ impl QSketchApp {
     }
 
     fn request_close(&mut self, id: DocId, then: AfterClose) {
+        // Liquify at work is an unsaved change too.
+        dialogs::liquify::land_on(&mut self.state, id);
         let Some(d) = self.state.doc(id) else {
             self.state.close_doc_requests.retain(|x| *x != id);
             return;
@@ -1901,7 +1905,7 @@ impl QSketchApp {
             },
             Action::Quit => self.state.quit_requested = true,
             Action::Undo => {
-                if dialogs::liquify::undo(&mut self.state) {
+                if dialogs::liquify::undo(&mut self.state) || dialogs::liquify::uncancel(&mut self.state) {
                     return;
                 }
                 self.state.cancel_session();
@@ -1912,6 +1916,7 @@ impl QSketchApp {
                 if let Some(d) = self.state.active_mut() {
                     if d.doc.undo() {
                         d.sel_outline = None;
+                        dialogs::liquify::resume(&mut self.state);
                     }
                 }
             }
@@ -2159,8 +2164,10 @@ impl QSketchApp {
             Action::MergeVisible => self.edit_doc("Merge Visible", |s| s.merge_visible(), false),
             Action::Flatten => self.edit_doc("Flatten Image", |s| s.flatten(), false),
             Action::LayerUp | Action::LayerDown | Action::LayerToTop | Action::LayerToBottom => {
-                self.state.settle();
-                if let Some(d) = self.state.active_mut() {
+                let Some(id) = active else { return };
+                dialogs::liquify::beneath(&mut self.state, id, |state| {
+                    state.settle();
+                    let Some(d) = state.doc_mut(id) else { return };
                     let s = d.doc.state_mut();
                     let a = s.active;
                     let moved = match action {
@@ -2173,7 +2180,7 @@ impl QSketchApp {
                         d.doc.mark_all_dirty();
                         d.doc.commit("Reorder Layers");
                     }
-                }
+                });
             }
             Action::SelectLayerAbove | Action::SelectLayerBelow => {
                 if let Some(d) = self.state.active_mut() {
@@ -2500,21 +2507,27 @@ impl QSketchApp {
                 }
             }
             Action::SelectAll => {
-                self.state.settle();
                 if let Some(id) = active {
-                    crate::tools::select_all(&mut self.state, id);
+                    dialogs::liquify::beneath(&mut self.state, id, |state| {
+                        state.settle();
+                        crate::tools::select_all(state, id);
+                    });
                 }
             }
             Action::Deselect => {
-                self.state.settle();
                 if let Some(id) = active {
-                    crate::tools::deselect(&mut self.state, id);
+                    dialogs::liquify::beneath(&mut self.state, id, |state| {
+                        state.settle();
+                        crate::tools::deselect(state, id);
+                    });
                 }
             }
             Action::InvertSelection => {
-                self.state.settle();
                 if let Some(id) = active {
-                    crate::tools::invert_selection(&mut self.state, id);
+                    dialogs::liquify::beneath(&mut self.state, id, |state| {
+                        state.settle();
+                        crate::tools::invert_selection(state, id);
+                    });
                 }
             }
             Action::FeatherSelection => dialogs::open_modify(&mut self.state, ModifyKind::Feather),
@@ -2525,9 +2538,11 @@ impl QSketchApp {
             Action::SharpenSelection => dialogs::open_modify(&mut self.state, ModifyKind::Sharpen),
             Action::RemoveSelectionHoles => dialogs::open_modify(&mut self.state, ModifyKind::RemoveHoles),
             Action::Reselect => {
-                self.state.settle();
                 if let Some(id) = active {
-                    crate::tools::reselect(&mut self.state, id);
+                    dialogs::liquify::beneath(&mut self.state, id, |state| {
+                        state.settle();
+                        crate::tools::reselect(state, id);
+                    });
                 }
             }
             Action::SelectLayerContent => {
@@ -2905,11 +2920,14 @@ impl QSketchApp {
     }
 
     fn toggle_prop(&mut self, label: &str, f: impl FnOnce(&mut qsketch_core::layer::LayerProps)) {
-        let Some(d) = self.state.active_mut() else { return };
-        let li = d.doc.state().active;
-        f(&mut d.doc.state_mut().layers[li].props);
-        d.doc.mark_all_dirty();
-        d.doc.commit(label);
+        let Some(id) = self.state.active_doc else { return };
+        dialogs::liquify::beneath(&mut self.state, id, |state| {
+            let Some(d) = state.doc_mut(id) else { return };
+            let li = d.doc.state().active;
+            f(&mut d.doc.state_mut().layers[li].props);
+            d.doc.mark_all_dirty();
+            d.doc.commit(label);
+        });
     }
 
     fn with_view(&mut self, f: impl FnOnce(&mut crate::canvas::view::CanvasView, u32, u32)) {
@@ -2974,6 +2992,7 @@ impl eframe::App for QSketchApp {
 
         // OS close button.
         if ctx.input(|i| i.viewport().close_requested()) {
+            dialogs::liquify::land(&mut self.state);
             let unsaved =
                 self.state.docs.iter().any(|d| d.doc.is_modified()) && self.state.settings.general.confirm_close;
             if unsaved && !self.state.quit_requested {

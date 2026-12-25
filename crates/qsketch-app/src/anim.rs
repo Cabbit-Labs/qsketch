@@ -81,6 +81,10 @@ pub fn set_frame(state: &mut AppState, doc: DocId, frame: usize, extend: bool) {
         return;
     }
     stop(state);
+    if state.doc(doc).is_some_and(|e| e.doc.frame() != frame) {
+        // Liquify warps the picture of the frame it was opened on.
+        crate::dialogs::liquify::land_on(state, doc);
+    }
     let Some(e) = state.doc_mut(doc) else { return };
     let n = e.doc.state().frame_count();
     let frame = frame.min(n - 1);
@@ -152,6 +156,7 @@ pub fn toggle_play(state: &mut AppState, doc: DocId) {
     let tag = if state.settings.anim.loop_tag { s.tag_at(s.frame) } else { None };
     let forward =
         !matches!(tag.map(|t| s.tags[t].direction), Some(TagDirection::Reverse) | Some(TagDirection::PingPongReverse));
+    crate::dialogs::liquify::land_on(state, doc);
     state.playback = Some(Playback { doc, last: Instant::now(), carry_ms: 0.0, forward, loops: 0, tag });
     if let Some(e) = state.doc_mut(doc) {
         e.frame_sel = None;

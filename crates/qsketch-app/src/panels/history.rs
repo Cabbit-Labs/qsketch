@@ -133,16 +133,30 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) {
             }
         }
     });
-    if jump.is_some() || revert {
+    // (the step it is on already: Liquify, which sits on it, stays open)
+    let here = state.active().map(|e| (e.id, e.doc.history.cursor()));
+    let staying = here.is_some_and(|(id, at)| jump == Some(at) && crate::dialogs::liquify::is_on(state, id));
+    if (jump.is_some() || revert) && !staying {
+        // By its id: landing Liquify adds a step, which may push out the oldest.
+        let target = jump.and_then(|i| state.active()?.doc.history.entries().get(i).map(|e| e.id));
+        if let Some((id, _)) = here {
+            if revert {
+                crate::dialogs::liquify::land_on(state, id);
+            } else {
+                crate::dialogs::liquify::make_way(state, id);
+            }
+        }
         // Like Undo: a jump abandons a paste or text still being placed
         // rather than committing it as a step that the jump then leaves.
         state.cancel_session();
         crate::tools::floating::cancel(state);
         crate::tools::text::cancel(state);
         if let Some(entry) = state.active_mut() {
-            match jump {
-                Some(i) => {
-                    entry.doc.jump_to(i);
+            match target {
+                Some(id) => {
+                    if let Some(i) = entry.doc.history.entries().iter().position(|e| e.id == id) {
+                        entry.doc.jump_to(i);
+                    }
                 }
                 None => {
                     entry.doc.revert_to_snapshot();
@@ -151,6 +165,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) {
             }
             entry.sel_outline = None;
         }
+        crate::dialogs::liquify::resume_after_jump(state);
     }
     ui.separator();
     if let Some(entry) = state.active_mut() {
