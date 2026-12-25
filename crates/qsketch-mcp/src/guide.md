@@ -52,6 +52,8 @@ qSketch is a painting and pixel-art app. This server holds one document in memor
 
 **An adjustment layer** recolors what is below it and can still be changed: `add_layer` with `adjustment: {"filter": "hue_saturation", "settings": {"hue": 40}}`, later `set_layer` with `adjustment: {"settings": {"saturation": -30}}`. The filters: brightness_contrast, levels, curves, color_balance, hue_saturation, posterize, gradient_map, black_white. `clipped: true` keeps it to the one layer below; `mask` `paint` keeps it off parts; `opacity` weakens it.
 
+**Effects** draw round and over a layer's pixels without touching them: `set_layer` with `effects: {"stroke": {"color": "#000000", "size": 2}, "drop_shadow": {"distance": 4, "size": 6}}`. Giving only `size` later keeps the rest; `false` takes one off (`effects: false`, all). They do not wrap round a seamless tile, and `inner_glow` and an inside stroke also draw along the canvas's edges.
+
 **Ground, walls, sky.** `fill` with a `pattern`, in a selection or on an `alpha_locked` layer: `noise` for grass and stone, `bricks`, `scatter` for stars, tufts and grit, `dither` between two colors. Patterns meet at the canvas's edges when `size` divides the canvas. A sky: `fill` with a `gradient` whose `style` is `"bayer4"`, which uses only the colors given.
 
 **Words.** `draw_text`: `medium` is 7 pixels tall, `small` 5. `outline` or `shadow` keeps it readable over a picture. Do not draw letters by hand.

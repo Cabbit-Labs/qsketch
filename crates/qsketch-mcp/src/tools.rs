@@ -587,7 +587,7 @@ fn layer_line(s: &Session, i: usize) -> String {
     mark(p.alpha_locked, "transparency locked");
     mark(p.clipped, "clipped to the layer below");
     mark(l.mask.is_some(), if p.mask_enabled { "has a mask" } else { "has a mask, off" });
-    mark(!p.style.is_off(), "has effects");
+    mark(!p.style.is_off(), &format!("effects: {}", looks::effects_said(&p.style)));
     mark(p.continuous, "continuous");
     let kind = match p.kind {
         LayerKind::Raster => String::new(),
@@ -789,9 +789,13 @@ fn set_layer(s: &mut Session, a: &Args) -> Result<Reply> {
             looks::set_adjustment(s, i, v)?;
             any = true;
         }
+        if let Some(v) = a.get("effects") {
+            looks::set_effects(s, i, v)?;
+            any = true;
+        }
     }
     if !any {
-        bail!("say what to set: name, opacity, blend, visible, locked, alpha_locked, clipped, continuous, notes, adjustment or active");
+        bail!("say what to set: name, opacity, blend, visible, locked, alpha_locked, clipped, continuous, notes, adjustment, effects or active");
     }
     if a.on("active")? {
         let [i] = layers.as_slice() else { bail!("\"active\" is for one layer, and these are {}", layers.len()) };
@@ -2320,13 +2324,14 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "set_layer",
-        about: "Sets a layer's name, opacity, blend mode, visibility and locks, or makes it the active one; several layers at once by a list or a * in the name.",
+        about: "Sets a layer's name, opacity, blend mode, visibility, locks, effects (drop shadow, glows, stroke, color overlay) or adjustment, or makes it the active one; several layers at once by a list or a * in the name.",
         schema: || {
             schema(
                 props_schema(json!({
                     "layers": layers_prop("Which"),
                     "name": text("A new name (one layer)."),
                     "adjustment": looks::adjustment_prop("Change an adjustment layer: \"settings\" given replace those, the others stay; \"filter\" swaps it for another."),
+                    "effects": looks::effects_prop(),
                     "active": yes("Make it the active layer, which the drawing tools use when none is named."),
                 })),
                 &[],

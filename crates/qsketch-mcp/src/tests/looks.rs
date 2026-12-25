@@ -156,3 +156,92 @@ fn adjustment_layers_are_added_and_changed() {
     assert!(err(&mut s, "set_layer", change).contains("not an adjustment layer"));
     assert!(err(&mut s, "fill", json!({"color": "a"})).contains("adjustment layer"));
 }
+
+#[test]
+fn effects_are_set_changed_in_part_and_taken_off() {
+    let mut s = start(16, 16);
+    ok(&mut s, "draw_shape", json!({"shape": "rect", "rect": [4, 4, 6, 6], "fill": "b"}));
+    ok(&mut s, "set_layer", json!({"effects": {"stroke": {"color": "d", "size": 2}, "color_overlay": {"color": "c"}}}));
+    let blue = Rgba8::rgb(0, 0, 255);
+    assert_eq!((seen(&s, 3, 6), seen(&s, 5, 5), px(&s, "Layer 1", 5, 5)), (blue, Rgba8::rgb(0, 255, 0), RED));
+    // only what is given changes
+    ok(&mut s, "set_layer", json!({"effects": {"stroke": {"size": 4}, "color_overlay": false}}));
+    assert_eq!((seen(&s, 2, 6), seen(&s, 5, 5)), (blue, RED));
+    let scene = ok(&mut s, "scene", json!({})).text;
+    assert!(scene.contains("effects: stroke (color #0000ff, size 4)"), "{scene}");
+    let shadow = json!({"drop_shadow": {"angle": 180, "distance": 4, "size": 0, "opacity": 1}, "stroke": false});
+    ok(&mut s, "set_layer", json!({"effects": shadow}));
+    assert_eq!((seen(&s, 13, 6), seen(&s, 2, 6).a), (Rgba8::BLACK, 0));
+    ok(&mut s, "set_layer", json!({"effects": false}));
+    assert!(layer(&s, "Layer 1").props.style.is_off());
+    ok(&mut s, "set_layer", json!({"effects": {"outer_glow": true, "inner_glow": true}}));
+    assert!(seen(&s, 2, 6).a > 0);
+
+    let wrong = |s: &mut Session, effects: Value| err(s, "set_layer", json!({"effects": effects}));
+    assert!(wrong(&mut s, json!({"shadow": true})).contains("drop_shadow"));
+    assert!(wrong(&mut s, json!({"stroke": {"width": 2}})).contains("size"));
+    assert!(wrong(&mut s, json!({"stroke": {"size": 80}})).contains("0 to 50"));
+    assert!(wrong(&mut s, json!({"stroke": {"position": "middle"}})).contains("center"));
+    assert!(wrong(&mut s, json!({"inner_glow": {"spread": 0.5}})).contains("no \"spread\""));
+    assert!(wrong(&mut s, json!({"drop_shadow": {"opacity": 75}})).contains("0 to 1"));
+    assert!(wrong(&mut s, json!({"stroke": {"color": "#00000080"}})).contains("opacity"));
+    assert!(wrong(&mut s, json!({})).contains("drop_shadow"));
+    assert!(wrong(&mut s, json!(true)).contains("false"));
+    ok(&mut s, "add_layer", json!({"group": true}));
+    assert!(wrong(&mut s, json!({"stroke": true})).contains("no pixels"));
+}
+
+/// Masks, effects and adjustments show in `render` and `export`, of one layer too, and a `.qsk` keeps them.
+#[test]
+fn looks_are_rendered_exported_and_saved() {
+    let mut s = start(16, 16);
+    ok(&mut s, "draw_shape", json!({"shape": "rect", "rect": [2, 2, 8, 8], "fill": "b"}));
+    ok(&mut s, "set_layer", json!({"effects": {"stroke": {"color": "d", "size": 2}}}));
+    ok(&mut s, "mask", json!({"action": "add"}));
+    ok(
+        &mut s,
+        "mask",
+        json!({"action": "paint", "calls": [{"tool": "draw_shape", "arguments": {"shape": "rect", "rect": [6, 0, 10, 16], "fill": "black"}}]}),
+    );
+    let dir = std::env::temp_dir().join(format!("qsk-looks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let exported = |s: &mut Session, name: &str, more: Value| {
+        let path = dir.join(name);
+        let mut call = json!({"path": path, "overwrite": true});
+        call.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        ok(s, "export", call);
+        image_io::import(&path).unwrap()
+    };
+    let rendered = |s: &mut Session, more: Value| {
+        let mut call = json!({"zoom": 1, "background": "#ffffff"});
+        call.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        picture(&ok(s, "render", call))
+    };
+    let blue = Rgba8::rgb(0, 0, 255);
+    // one layer alone: the stroke follows the masked shape, and the masked part is not there
+    for more in [json!({}), json!({"layer": "Layer 1"})] {
+        for p in [rendered(&mut s, more.clone()), exported(&mut s, "one.png", more.clone())] {
+            assert_eq!(p.get_pixel(3, 3), RED, "{more}");
+            assert_eq!(p.get_pixel(6, 3), blue, "{more}");
+            assert!(p.get_pixel(12, 3) == Rgba8::WHITE || p.get_pixel(12, 3).a == 0, "{more}");
+        }
+    }
+    ok(&mut s, "add_layer", json!({"adjustment": {"filter": "hue_saturation", "settings": {"hue": 120}}}));
+    let green = Rgba8::rgb(0, 255, 0);
+    assert_eq!(rendered(&mut s, json!({})).get_pixel(3, 3), green);
+    assert_eq!(exported(&mut s, "all.png", json!({})).get_pixel(3, 3), green);
+    // (the adjustment is not the one layer asked for)
+    assert_eq!(rendered(&mut s, json!({"layer": "Layer 1"})).get_pixel(3, 3), RED);
+
+    let before = exported(&mut s, "before.png", json!({})).to_rgba();
+    let props: Vec<_> = s.state().layers.iter().map(|l| (l.props.clone(), l.mask.clone())).collect();
+    let file = dir.join("looks.qsk");
+    ok(&mut s, "save_document", json!({"path": file}));
+    ok(&mut s, "open_document", json!({"path": file}));
+    assert_eq!(exported(&mut s, "after.png", json!({})).to_rgba(), before);
+    for (l, (p, m)) in s.state().layers.iter().zip(props) {
+        assert_eq!((&l.props.style, &l.props.adjustment), (&p.style, &p.adjustment));
+        assert_eq!(l.mask.as_ref().map(|m| m.data()), m.as_ref().map(|m| m.data()));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

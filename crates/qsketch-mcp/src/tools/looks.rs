@@ -1,7 +1,7 @@
 //! What changes how a layer looks and leaves its pixels be: layer masks, layer effects and adjustment layers. The
 //! compositor draws them, so `render` and `export` show them, and a `.qsk` keeps them.
 
-use qsketch_core::Filter;
+use qsketch_core::{Filter, LayerStyle};
 
 use super::*;
 
@@ -87,6 +87,129 @@ pub(super) fn may_restyle(s: &Session, a: &Args, i: usize) -> Result<()> {
         unlocked(s, i)?;
     }
     Ok(())
+}
+
+// ---- layer effects
+
+/// Each effect, and what of it may be set: the fields of the app's Layer Style dialog.
+const EFFECTS: [(&str, &[&str]); 5] = [
+    ("drop_shadow", &["color", "opacity", "angle", "distance", "spread", "size"]),
+    ("outer_glow", &["color", "opacity", "spread", "size"]),
+    ("stroke", &["color", "opacity", "size", "position"]),
+    ("color_overlay", &["color", "opacity"]),
+    ("inner_glow", &["color", "opacity", "size"]),
+];
+const POSITIONS: [&str; 3] = ["outside", "inside", "center"];
+
+/// The least and most of a number, as the dialog's sliders have them.
+fn limits(effect: &str, key: &str) -> (f64, f64) {
+    match key {
+        "angle" => (-180.0, 360.0),
+        "size" if effect == "stroke" => (0.0, 50.0),
+        "size" | "distance" => (0.0, 100.0),
+        _ => (0.0, 1.0),
+    }
+}
+
+/// What `set_layer` takes as "effects".
+pub(super) fn effects_prop() -> Value {
+    let mut each = serde_json::Map::new();
+    for (name, fields) in EFFECTS {
+        let what = format!("false takes it off; true or {{{}}} puts it on.", fields.join(", "));
+        each.insert(name.to_string(), json!({"description": what, "anyOf": [{"type": "object"}, {"type": "boolean"}]}));
+    }
+    json!({"description": "Layer effects, drawn round and over the layer's pixels, which stay as they are: {\"drop_shadow\": {\"distance\": 4, \"size\": 6}, \"stroke\": false}. Only what is given changes. false takes all off. opacity and spread are 0 to 1, angle is where the light comes from (120: upper left), position of a stroke is outside, inside or center.", "anyOf": [{"type": "object", "properties": each}, {"type": "boolean"}]})
+}
+
+/// One field of an effect as `LayerStyle` keeps it.
+fn field(s: &mut Session, effect: &str, key: &str, given: &Value) -> Result<Value> {
+    match key {
+        "color" => {
+            let c = s.color(given)?;
+            if c.a < 255 {
+                bail!("an effect's color is solid: \"opacity\" says how strong {effect} is");
+            }
+            Ok(serde_json::to_value(c)?)
+        }
+        "position" => {
+            let said = given.as_str().map(str::to_lowercase);
+            let Some(p) = said.as_deref().filter(|p| POSITIONS.contains(p)) else {
+                bail!("\"position\" is one of {}, not {given}", POSITIONS.join(", "));
+            };
+            // (the variants' names are capitalized)
+            Ok(json!(format!("{}{}", p[..1].to_uppercase(), &p[1..])))
+        }
+        _ => {
+            let (lo, hi) = limits(effect, key);
+            match given.as_f64().filter(|v| (lo..=hi).contains(v)) {
+                Some(v) => Ok(json!(v)),
+                None => bail!("{effect}'s {key:?} is a number from {lo} to {hi}, not {given}"),
+            }
+        }
+    }
+}
+
+/// `set_layer`'s "effects" on layer `i`.
+pub(super) fn set_effects(s: &mut Session, i: usize, v: &Value) -> Result<()> {
+    let l = &s.state().layers[i];
+    if !l.owns_pixels() {
+        bail!("{:?} has no pixels of its own to put effects round: name a layer that has", l.name());
+    }
+    let names: Vec<&str> = EFFECTS.iter().map(|e| e.0).collect();
+    let now = l.props.style.clone();
+    let style = match v {
+        Value::Bool(false) => LayerStyle::default(),
+        Value::Object(given) if !given.is_empty() => {
+            let (mut style, start) = (serde_json::to_value(&now)?, serde_json::to_value(LayerStyle::default())?);
+            for (name, set) in given {
+                let Some((_, fields)) = EFFECTS.iter().find(|e| e.0 == name) else {
+                    bail!("there is no effect {name:?}{}", crate::session::meant(name, &names));
+                };
+                match set {
+                    Value::Bool(false) => style[name] = start[name].clone(),
+                    Value::Bool(true) => style[name]["enabled"] = json!(true),
+                    Value::Object(set) => {
+                        for (key, value) in set {
+                            if !fields.contains(&key.as_str()) {
+                                bail!("{name} has no {key:?}{}", crate::session::meant(key, fields));
+                            }
+                            style[name][key] = field(s, name, key, value)?;
+                        }
+                        style[name]["enabled"] = json!(true);
+                    }
+                    other => bail!("{name:?} is true, false or an object of {}, not {other}", fields.join(", ")),
+                }
+            }
+            serde_json::from_value(style)?
+        }
+        other => bail!("\"effects\" is false, or an object of {}, not {other}", names.join(", ")),
+    };
+    s.doc.state_mut().layers[i].props.style = style;
+    Ok(())
+}
+
+/// The effects that are on, each with those of its settings that are not as it starts.
+pub(super) fn effects_said(style: &LayerStyle) -> String {
+    let (Ok(now), Ok(start)) = (serde_json::to_value(style), serde_json::to_value(LayerStyle::default())) else {
+        return String::new();
+    };
+    let said = |key: &str, v: &Value| match key {
+        "color" => serde_json::from_value::<Rgba8>(v.clone()).map(|c| c.to_hex()).unwrap_or_default(),
+        // (an f32's 0.4 is 0.4000000059 as JSON's f64)
+        _ => v.as_f64().map_or_else(|| v.to_string().trim_matches('"').to_lowercase(), |n| format!("{}", n as f32)),
+    };
+    let one = |(name, fields): &(&str, &[&str])| {
+        if now[name]["enabled"] != true {
+            return None;
+        }
+        let own: Vec<String> = fields
+            .iter()
+            .filter(|k| now[name][**k] != start[name][**k])
+            .map(|k| format!("{k} {}", said(k, &now[name][*k])))
+            .collect();
+        Some(if own.is_empty() { name.to_string() } else { format!("{name} ({})", own.join(", ")) })
+    };
+    EFFECTS.iter().filter_map(one).collect::<Vec<_>>().join(", ")
 }
 
 // ---- masks
