@@ -4,6 +4,9 @@
 
 use super::*;
 
+/// How long a piece of a line is looked at in one go, in pixels.
+const PIECE: f32 = 32.0;
+
 /// Shapes gathered into one mask: where two cover a pixel, the stronger counts, so that a line that crosses itself
 /// is no darker there. Costs what the shapes cover, not what the canvas measures.
 pub(super) struct Cover {
@@ -54,10 +57,18 @@ impl Cover {
     pub fn line(&mut self, path: &[Pt], width: f32, end: f32) {
         let long: f32 = path.windows(2).map(|p| p[0].dist(p[1])).sum();
         let mut gone = 0.0;
-        let only = [path.first().copied().unwrap_or(Pt::new(0.0, 0.0)); 2];
-        let pairs: Vec<&[Pt]> = if path.len() == 1 { vec![&only[..]] } else { path.windows(2).collect() };
-        for pair in pairs {
-            let (a, b) = (pair[0], pair[1]);
+        // in short pieces, as the box round a long slanted one is mostly pixels it is nowhere near
+        let mut pieces: Vec<[Pt; 2]> = Vec::new();
+        for p in path.windows(2) {
+            let n = (p[0].dist(p[1]) / PIECE).ceil().max(1.0) as usize;
+            let on = |k: usize| if k == n { p[1] } else { p[0].lerp(p[1], k as f32 / n as f32) };
+            pieces.extend((0..n).map(|k| [on(k), on(k + 1)]));
+        }
+        if let [only] = path {
+            pieces.push([*only; 2]);
+        }
+        for pair in &pieces {
+            let [a, b] = *pair;
             let step = a.dist(b);
             let wide = |t: f32| width + (end - width) * if long > 0.0 { (gone + step * t) / long } else { 0.0 };
             for (x, y) in self.near(pair, width.max(end).max(1.0) / 2.0 + 0.5).iter() {
@@ -145,6 +156,18 @@ mod tests {
         let mut c = Cover::new(8, 5);
         c.line(&at(&[[1.0, 2.0], [6.0, 2.0]]), 0.5, 0.5);
         assert!((126..=129).contains(&c.finish().get(3, 2)));
+    }
+
+    #[test]
+    fn a_long_slanted_line_is_whole_along_its_length() {
+        let mut c = Cover::new(400, 300);
+        c.line(&at(&[[10.0, 10.0], [390.0, 280.0]]), 4.0, 4.0);
+        let m = c.finish();
+        for k in 0..=1000 {
+            let q = Pt::new(10.0, 10.0).lerp(Pt::new(390.0, 280.0), k as f32 / 1000.0);
+            assert_eq!(m.get(q.x.round() as i32, q.y.round() as i32), 255, "at {} {}", q.x, q.y);
+        }
+        assert_eq!((m.get(390, 10), m.get(10, 280)), (0, 0));
     }
 
     #[test]
