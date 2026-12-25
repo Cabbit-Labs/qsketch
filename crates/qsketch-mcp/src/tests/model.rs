@@ -306,3 +306,24 @@ fn a_preview_hides_what_is_behind_and_cuts_out_what_is_see_through() {
     ok(&mut s, "draw_pixels", json!({"rows": ["_."]}));
     assert_eq!(hue(&view(&mut s, front), 50, 50), GREEN);
 }
+
+#[test]
+fn a_close_look_takes_faces_that_fall_off_the_picture() {
+    // a wall of small squares, most of them past the edges of a close look, some by less than a pixel
+    let squares: Vec<Quad> = (0..400)
+        .map(|k| {
+            let (x, y) = ((k % 20) as f32 / 10.0 - 1.0, (k / 20) as f32 / 10.0 - 1.0);
+            ([[x, y + 0.1, 0.0], [x + 0.1, y + 0.1, 0.0], [x + 0.1, y, 0.0], [x, y, 0.0]], uv_rect(0.0, 0.0, 1.0, 1.0))
+        })
+        .collect();
+    let (_dir, path) = written(&glb(&[("Wall", &squares)], None));
+    let mut s = start(1, 1);
+    ok(&mut s, "draw_pixels", json!({"rows": ["b"]}));
+    ok(&mut s, "model", json!({"path": path}));
+    for magnify in [1.5, 2.0, 3.0, 4.3, 7.7, 11.0] {
+        for size in [64, 99, 100, 257] {
+            let r = view(&mut s, json!({"yaw": 0, "pitch": 0, "magnify": magnify, "size": size}));
+            assert_eq!(hue(&r, size / 2, size / 2), RED, "magnify {magnify}, size {size}");
+        }
+    }
+}

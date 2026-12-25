@@ -745,15 +745,13 @@ impl Canvas {
         }
         // (seen from behind, a thin surface is lit as if it faced the camera; y goes down here)
         let facing = if area < 0.0 { 1.0 } else { -1.0 };
+        // (the pixels whose middles the triangle's box holds: none when it is off the picture or between two of them)
         let span = |a: usize| {
             let low = p.iter().map(|p| p[a]).fold(f32::INFINITY, f32::min);
             let high = p.iter().map(|p| p[a]).fold(f32::NEG_INFINITY, f32::max);
-            (low - 0.5).ceil().max(0.0) as usize..(high - 0.5).floor().min(side - 1.0) as i64 as usize + 1
+            let end = (high - 0.5).floor().min(side - 1.0) + 1.0;
+            (low - 0.5).ceil().max(0.0) as usize..end.max(0.0) as usize
         };
-        let off = |a: usize| p.iter().all(|p| p[a] < 0.0) || p.iter().all(|p| p[a] > side);
-        if off(0) || off(1) {
-            return;
-        }
         let (xs, ys) = (span(0), span(1));
         *work += (xs.len() * ys.len()) as u64;
         for y in ys {
