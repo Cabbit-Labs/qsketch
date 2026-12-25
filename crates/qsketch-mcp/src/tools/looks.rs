@@ -1,6 +1,8 @@
 //! What changes how a layer looks and leaves its pixels be: layer masks, layer effects and adjustment layers. The
 //! compositor draws them, so `render` and `export` show them, and a `.qsk` keeps them.
 
+use qsketch_core::Filter;
+
 use super::*;
 
 /// Refuses to change a layer that is locked, by itself or by its group.
@@ -10,6 +12,79 @@ fn unlocked(s: &Session, i: usize) -> Result<()> {
     let group = d.ancestors(i).iter().filter_map(|g| d.layer_by_id(*g)).find(|g| g.locked());
     if let Some(by) = group.or(l.locked().then_some(l)) {
         bail!("{:?} is locked: set_layer with \"locked\": false unlocks it", by.name());
+    }
+    Ok(())
+}
+
+// ---- adjustment layers
+
+/// What `add_layer` and `set_layer` take as "adjustment".
+pub(super) fn adjustment_prop(what: &str) -> Value {
+    json!({"description": what, "type": "object", "properties": {
+        "filter": {"type": "string", "enum": filters::adjustment_ids()},
+        "settings": {"type": "object", "description": "As apply_filter takes them: {\"hue\": 40}."},
+    }})
+}
+
+/// The filter an "adjustment" argument asks for; `now` is the one the layer holds, which settings alone change.
+pub(super) fn adjustment(s: &mut Session, v: &Value, now: Option<&Filter>) -> Result<Filter> {
+    let bad =
+        || anyhow!("\"adjustment\" is {{\"filter\": \"hue_saturation\", \"settings\": {{\"hue\": 40}}}}, not {v}");
+    let map = v.as_object().filter(|m| !m.is_empty()).ok_or_else(bad)?;
+    let known = ["filter", "settings"];
+    if let Some(k) = map.keys().find(|k| !known.contains(&k.as_str())) {
+        bail!("an adjustment has no {k:?}{}", crate::session::meant(k, &known));
+    }
+    let empty = serde_json::Map::new();
+    let settings = match map.get("settings") {
+        None => &empty,
+        Some(v) => v.as_object().ok_or_else(bad)?,
+    };
+    let id = match map.get("filter") {
+        None => now.map(Filter::id).ok_or_else(bad)?.to_string(),
+        Some(v) => v.as_str().ok_or_else(bad)?.to_lowercase(),
+    };
+    let ids = filters::adjustment_ids();
+    if !ids.contains(&id.as_str()) {
+        bail!(
+            "an adjustment layer cannot hold {id:?}{}; apply_filter runs the others on pixels",
+            crate::session::meant(&id, &ids)
+        );
+    }
+    if let Some(now) = now.filter(|f| f.id() == id) {
+        return filters::changed(s, now, settings);
+    }
+    match filters::choose(s, &id, settings)? {
+        Chosen::Core(f) => Ok(f),
+        _ => bail!("an adjustment layer cannot hold {id:?}"),
+    }
+}
+
+/// Makes the new, empty layer `i` an adjustment layer. As in the app it has a mask to keep the adjustment off parts
+/// with: what is selected when something is, else everything.
+pub(super) fn make_adjustment(d: &mut DocState, i: usize, filter: Filter) {
+    let mask = d.selection.clone().unwrap_or_else(|| Arc::new(Mask::full(d.width, d.height)));
+    let l = &mut d.layers[i];
+    l.props.kind = LayerKind::Adjustment;
+    l.props.adjustment = Some(filter);
+    l.mask = Some(mask);
+}
+
+/// `set_layer`'s "adjustment" on layer `i`.
+pub(super) fn set_adjustment(s: &mut Session, i: usize, v: &Value) -> Result<()> {
+    let l = &s.state().layers[i];
+    let Some(now) = l.props.adjustment.clone().filter(|_| l.is_adjustment()) else {
+        bail!("{:?} is not an adjustment layer: add_layer with \"adjustment\" makes one", l.name());
+    };
+    let new = adjustment(s, v, Some(&now))?;
+    s.doc.state_mut().layers[i].props.adjustment = Some(new);
+    Ok(())
+}
+
+/// Refuses `set_layer`'s "adjustment" and "effects" on a locked layer, unless the same call unlocks it.
+pub(super) fn may_restyle(s: &Session, a: &Args, i: usize) -> Result<()> {
+    if (a.get("adjustment").is_some() || a.get("effects").is_some()) && a.flag("locked")? != Some(false) {
+        unlocked(s, i)?;
     }
     Ok(())
 }

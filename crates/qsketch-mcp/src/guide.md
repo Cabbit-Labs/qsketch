@@ -50,6 +50,8 @@ qSketch is a painting and pixel-art app. This server holds one document in memor
 
 **A mask.** Hide without erasing. `mask` `add` makes one: from the selection, `show_all`, `hide_all`, or another layer's `lightness` (`add_layer` noise, filter it, `mask` `add` with `source` naming it, then hide it). `mask` `paint` draws on it with the drawing tools, in grays: `{"action": "paint", "layer": "rust", "calls": [{"tool": "fill", "arguments": {"gradient": {"from": [0, 0], "to": [0, 63], "colors": ["white", "black"]}}}]}`. `show` looks at it. Black hides.
 
+**An adjustment layer** recolors what is below it and can still be changed: `add_layer` with `adjustment: {"filter": "hue_saturation", "settings": {"hue": 40}}`, later `set_layer` with `adjustment: {"settings": {"saturation": -30}}`. The filters: brightness_contrast, levels, curves, color_balance, hue_saturation, posterize, gradient_map, black_white. `clipped: true` keeps it to the one layer below; `mask` `paint` keeps it off parts; `opacity` weakens it.
+
 **Ground, walls, sky.** `fill` with a `pattern`, in a selection or on an `alpha_locked` layer: `noise` for grass and stone, `bricks`, `scatter` for stars, tufts and grit, `dither` between two colors. Patterns meet at the canvas's edges when `size` divides the canvas. A sky: `fill` with a `gradient` whose `style` is `"bayer4"`, which uses only the colors given.
 
 **Words.** `draw_text`: `medium` is 7 pixels tall, `small` 5. `outline` or `shadow` keeps it readable over a picture. Do not draw letters by hand.

@@ -2,6 +2,7 @@
 //! app's sliders keep them in, and `pixel_outline`, a hard line for pixel art.
 
 use anyhow::{anyhow, bail, Result};
+use qsketch_core::filter::adjust::pixel_fn;
 use qsketch_core::filter::{ColorBalance, Curves, DitherPattern, Levels, OffsetEdge, RadialMode};
 use qsketch_core::{Filter, Mask, Raster, Rgba8};
 use serde_json::{json, Map, Value};
@@ -214,6 +215,40 @@ pub fn choose(s: &mut Session, id: &str, settings: &Map<String, Value>) -> Resul
     let set = merged(s, &now, settings, limits)?;
     let filter = serde_json::from_value(json!({ name: set })).map_err(|e| anyhow!("{id}'s settings: {e}"))?;
     Ok(Chosen::Core(filter))
+}
+
+/// The filters an adjustment layer can hold: those that change each pixel by its own color alone.
+pub fn adjustment_ids() -> Vec<&'static str> {
+    catalogue().iter().filter(|(f, _)| pixel_fn(f).is_some()).map(|(f, _)| f.id()).collect()
+}
+
+/// `now` with `settings` in place of its own.
+pub fn changed(s: &mut Session, now: &Filter, settings: &Map<String, Value>) -> Result<Filter> {
+    let limits = catalogue().into_iter().find(|(f, _)| f.id() == now.id()).map_or(&[][..], |(_, l)| l);
+    let (name, values) = settings_of(now)?;
+    let Value::Object(values) = values else {
+        if let Some(key) = settings.keys().next() {
+            bail!("{} has no settings, so none called {key:?}", now.id());
+        }
+        return Ok(now.clone());
+    };
+    let set = merged(s, &values, settings, limits)?;
+    serde_json::from_value(json!({ name: set })).map_err(|e| anyhow!("{}'s settings: {e}", now.id()))
+}
+
+/// A filter and those of its settings that are not as it starts: "hue_saturation (hue 40)".
+pub fn summed_up(f: &Filter) -> String {
+    let start = catalogue().into_iter().find(|(start, _)| start.id() == f.id()).and_then(|(f, _)| settings_of(&f).ok());
+    let (Some((_, Value::Object(start))), Ok((_, Value::Object(now)))) = (start, settings_of(f)) else {
+        return f.id().to_string();
+    };
+    let own: Vec<String> =
+        now.iter().filter(|(k, v)| start.get(*k) != Some(*v)).map(|(k, v)| format!("{k} {}", said(v))).collect();
+    if own.is_empty() {
+        f.id().to_string()
+    } else {
+        format!("{} ({})", f.id(), own.join(", "))
+    }
 }
 
 /// The pixels a one-pixel line round what `r` shows lies on: just outside it, or its own outermost ones.

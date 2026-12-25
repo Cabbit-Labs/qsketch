@@ -118,3 +118,41 @@ fn a_mask_on_a_group_or_an_animated_layer() {
         assert_eq!(px(&s, "Layer 1", 2, 2).a, 0, "frame {frame}");
     }
 }
+
+#[test]
+fn adjustment_layers_are_added_and_changed() {
+    let mut s = start(8, 8);
+    ok(&mut s, "fill", json!({"color": "b"}));
+    ok(&mut s, "select", json!({"what": "rect", "rect": [0, 0, 4, 8]}));
+    let call = json!({"adjustment": {"filter": "hue_saturation", "settings": {"hue": 120}}});
+    let said = ok(&mut s, "add_layer", call).text;
+    assert!(said.contains("hue_saturation (hue 120)"), "{said}");
+    ok(&mut s, "select", json!({"what": "none"}));
+    let green = Rgba8::rgb(0, 255, 0);
+    assert_eq!((seen(&s, 1, 1), seen(&s, 6, 1), px(&s, "Layer 1", 1, 1)), (green, RED, RED));
+    let name = s.state().layers[1].name().to_string();
+    assert!(name.starts_with("Hue/Saturation"), "{name}");
+    // settings alone change it, the others staying
+    ok(&mut s, "set_layer", json!({"layers": name, "adjustment": {"settings": {"saturation": -100}}}));
+    let scene = ok(&mut s, "scene", json!({})).text;
+    assert!(scene.contains("adjustment: hue_saturation (hue 120, saturation -100)"), "{scene}");
+    assert_eq!(seen(&s, 1, 1), Rgba8::rgb(128, 128, 128));
+    ok(&mut s, "set_layer", json!({"layers": name, "adjustment": {"filter": "black_white"}}));
+    assert_eq!(seen(&s, 1, 1), Rgba8::rgb(76, 76, 76));
+    ok(&mut s, "set_layer", json!({"layers": name, "opacity": 0, "locked": true}));
+    assert_eq!(seen(&s, 1, 1), RED);
+    let change = json!({"layers": name, "adjustment": {"filter": "posterize"}});
+    assert!(err(&mut s, "set_layer", change).contains("locked"));
+    ok(&mut s, "set_layer", json!({"layers": name, "locked": false, "adjustment": {"filter": "posterize"}}));
+
+    let add = |s: &mut Session, adjustment: Value| err(s, "add_layer", json!({"adjustment": adjustment}));
+    assert!(add(&mut s, json!({"filter": "gaussian_blur"})).contains("hue_saturation"));
+    assert!(add(&mut s, json!({"settings": {"hue": 1}})).contains("filter"));
+    assert!(add(&mut s, json!({"filter": "posterize", "settings": {"levels": 500}})).contains("2 to 64"));
+    assert!(add(&mut s, json!({"filter": "black_white", "settings": {"x": 1}})).contains("no settings"));
+    assert!(add(&mut s, json!({"filter": "levels", "amount": 1})).contains("no \"amount\""));
+    assert!(err(&mut s, "add_layer", json!({"group": true, "adjustment": {"filter": "levels"}})).contains("group"));
+    let change = json!({"layers": "Layer 1", "adjustment": {"filter": "levels"}});
+    assert!(err(&mut s, "set_layer", change).contains("not an adjustment layer"));
+    assert!(err(&mut s, "fill", json!({"color": "a"})).contains("adjustment layer"));
+}

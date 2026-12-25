@@ -595,6 +595,9 @@ fn layer_line(s: &Session, i: usize) -> String {
             let tiles = p.tilemap.as_ref().and_then(|t| d.tilesets.get(t.tileset));
             tiles.map_or("tilemap".into(), |t| format!("tilemap of {} x {}", t.tile_w, t.tile_h))
         }
+        LayerKind::Adjustment => {
+            p.adjustment.as_ref().map_or("adjustment".into(), |f| format!("adjustment: {}", filters::summed_up(f)))
+        }
         kind => format!("{kind:?}").to_lowercase(),
     };
     mark(!kind.is_empty(), &kind);
@@ -720,10 +723,17 @@ fn add_layer(s: &mut Session, a: &Args) -> Result<Reply> {
     let [x, y] = a.point("at")?.unwrap_or([0, 0]);
     let above = a.get("above").map(|_| s.layer(a, "above")).transpose()?;
     let blend = blend_arg(a)?;
+    let adjustment = a.get("adjustment").map(|v| looks::adjustment(s, v, None)).transpose()?;
+    if adjustment.is_some() && (group || picture.is_some()) {
+        bail!("an adjustment layer has no pixels and no members: leave out \"group\" and \"image\"");
+    }
     let name = match (a.str("name")?.map(str::trim).filter(|n| !n.is_empty()), &picture) {
         (Some(n), _) => s.fresh_name(n),
         (None, Some((_, stem))) => s.fresh_name(&stem.clone()),
-        (None, None) => s.state().unique_layer_name(if group { "Group" } else { "Layer" }),
+        (None, None) => {
+            let plain = if group { "Group" } else { "Layer" };
+            s.state().unique_layer_name(adjustment.as_ref().map_or(plain, |f| f.name()))
+        }
     };
     let d = s.doc.state_mut();
     d.add_layer(name, above);
@@ -731,6 +741,9 @@ fn add_layer(s: &mut Session, a: &Args) -> Result<Reply> {
     if group {
         d.layers[i].props.kind = LayerKind::Group;
         d.layers[i].props.blend = BlendMode::PassThrough;
+    }
+    if let Some(f) = adjustment {
+        looks::make_adjustment(d, i, f);
     }
     set_props(&mut d.layers[i], a, blend)?;
     if let Some((r, _)) = picture {
@@ -746,7 +759,11 @@ fn add_layer(s: &mut Session, a: &Args) -> Result<Reply> {
         Some(g) => format!(", in the group {:?}", g.name()),
         None => String::new(),
     };
-    let said = if group { format!("{:?}, a group", l.name()) } else { s.describe(i) };
+    let said = match &l.props.adjustment {
+        _ if group => format!("{:?}, a group", l.name()),
+        Some(f) => format!("{:?}, an adjustment layer of {}", l.name(), filters::summed_up(f)),
+        None => s.describe(i),
+    };
     Ok(Reply::edit("Add Layer", format!("Added {said} (id {}){place}. It is the active layer.", l.id())))
 }
 
@@ -766,10 +783,15 @@ fn set_layer(s: &mut Session, a: &Args) -> Result<Reply> {
         any = true;
     }
     for &i in &layers {
+        looks::may_restyle(s, a, i)?;
         any |= set_props(&mut s.doc.state_mut().layers[i], a, blend)?;
+        if let Some(v) = a.get("adjustment") {
+            looks::set_adjustment(s, i, v)?;
+            any = true;
+        }
     }
     if !any {
-        bail!("say what to set: name, opacity, blend, visible, locked, alpha_locked, clipped, continuous, notes or active");
+        bail!("say what to set: name, opacity, blend, visible, locked, alpha_locked, clipped, continuous, notes, adjustment or active");
     }
     if a.on("active")? {
         let [i] = layers.as_slice() else { bail!("\"active\" is for one layer, and these are {}", layers.len()) };
@@ -2280,7 +2302,7 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_layer",
-        about: "Adds a layer above the active one (or another) and makes it active: empty, holding a picture from a file, or a group.",
+        about: "Adds a layer above the active one (or another) and makes it active: empty, holding a picture from a file, a group, or an adjustment layer.",
         schema: || {
             schema(
                 props_schema(json!({
@@ -2289,6 +2311,7 @@ pub static TOOLS: &[Tool] = &[
                     "image": text("A picture file to fill it with."),
                     "at": ints_prop("Where the picture's top left corner goes, as [x, y]. Default [0, 0]", 2),
                     "group": yes("Make it a group, which holds other layers."),
+                    "adjustment": looks::adjustment_prop("Make it an adjustment layer, which recolors everything below it (in its group) and can be changed later: {\"filter\": \"hue_saturation\", \"settings\": {\"hue\": 40}}. Its mask is the selection, or everything."),
                 })),
                 &[],
             )
@@ -2303,6 +2326,7 @@ pub static TOOLS: &[Tool] = &[
                 props_schema(json!({
                     "layers": layers_prop("Which"),
                     "name": text("A new name (one layer)."),
+                    "adjustment": looks::adjustment_prop("Change an adjustment layer: \"settings\" given replace those, the others stay; \"filter\" swaps it for another."),
                     "active": yes("Make it the active layer, which the drawing tools use when none is named."),
                 })),
                 &[],
