@@ -70,6 +70,7 @@ fn bar(ui: &mut Ui, state: &mut AppState, tool: ToolKind) {
         ToolKind::Brush
         | ToolKind::Pencil
         | ToolKind::Eraser
+        | ToolKind::PixelEraser
         | ToolKind::Line
         | ToolKind::Rect
         | ToolKind::Ellipse
@@ -675,15 +676,30 @@ fn brush_options(ui: &mut Ui, state: &mut AppState, tool: ToolKind) {
         let preset = state.presets[i].clone();
         state.apply_preset(tool, preset);
     }
+    // The Pixel Eraser's two tips, one click apart.
+    if tool == ToolKind::PixelEraser {
+        chip(ui, col, tint, |ui| {
+            let b = state.brush_for_tool_mut(tool).expect("checked above");
+            let square = b.tip == qsketch_core::brush::SQUARE_TIP;
+            if icon_button(ui, icons::SQUARE, "Square: an N px eraser clears exactly N × N pixels", 22.0, square)
+                .clicked()
+            {
+                b.tip = qsketch_core::brush::SQUARE_TIP.into();
+            }
+            if icon_button(ui, icons::CIRCLE, "Round", 22.0, b.is_round()).clicked() {
+                b.tip.clear();
+            }
+        });
+    }
     // Primary knobs.
     chip(ui, col, tint, |ui| {
         let b = state.brush_for_tool_mut(tool).expect("checked above");
         param(ui, "Size", &mut b.size, 1.0..=500.0, " px", true, 0);
-        if tool != ToolKind::Pencil && b.is_round() {
+        if !tool.is_pixel_tool() && b.is_round() {
             param_pct(ui, "Hardness", &mut b.hardness);
         }
         param_pct(ui, "Opacity", &mut b.opacity);
-        if tool != ToolKind::Pencil {
+        if !tool.is_pixel_tool() {
             param_pct(ui, "Flow", &mut b.flow);
         }
         b.clamp();
@@ -703,7 +719,7 @@ fn brush_options(ui: &mut Ui, state: &mut AppState, tool: ToolKind) {
             }
             // The pencil's pixel switch, and the eraser's too: with it off the
             // eraser takes pixels away the way the pencil puts them down.
-            if matches!(tool, ToolKind::Pencil | ToolKind::Eraser) {
+            if tool.has_pixel_switch() {
                 let r = icon_button(ui, icons::WAVE_SINE, "Anti-aliasing", 22.0, b.antialias);
                 if r.clicked() {
                     b.antialias = !b.antialias;
@@ -721,7 +737,7 @@ fn brush_options(ui: &mut Ui, state: &mut AppState, tool: ToolKind) {
                     }
                 }
             }
-            if matches!(tool, ToolKind::Brush | ToolKind::Pencil | ToolKind::Eraser) {
+            if tool == ToolKind::Brush || tool.has_pixel_switch() {
                 dither_combo(ui, b);
             }
             if tool.is_paint() || tool.is_selection_brush() {
@@ -776,7 +792,7 @@ fn brush_options(ui: &mut Ui, state: &mut AppState, tool: ToolKind) {
                         b.spacing = sp / 100.0;
                     }
                 });
-                if !matches!(tool, ToolKind::Pencil | ToolKind::Eraser) {
+                if !tool.has_pixel_switch() {
                     ui.checkbox(&mut b.antialias, "Anti-aliasing");
                     if !b.antialias {
                         ui.checkbox(&mut b.pixel_perfect, "Pixel-perfect")

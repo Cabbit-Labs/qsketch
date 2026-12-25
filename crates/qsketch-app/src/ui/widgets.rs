@@ -447,6 +447,8 @@ pub fn scroll_left_bar<R>(
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .max_height(max_height)
+                // Never taller than its room, or the last rows would sit below it.
+                .min_scrolled_height(max_height.min(64.0))
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .id_salt(id_salt)
                 .show(ui, add_contents)

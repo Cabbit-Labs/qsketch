@@ -35,7 +35,7 @@ keyboard.
 - A document palette with ramps, presets and import from common palette
   files. Lock it for indexed color; Index Colors converts with optional
   dither.
-- Pixel-perfect pencil, shading and dither inks, snap to grid, tiled preview,
+- Pixel-perfect pencil and pixel eraser, shading and dither inks, snap to grid, tiled preview,
   RotSprite rotation, non-square pixels.
 - Tilemap layers, tileset export, and a Slice tool for 9-slice UI parts.
 
@@ -121,7 +121,8 @@ needs mingw-w64 and `makensis`).
 qsketch opens on a Home tab: create a document or open a file. Tools are on
 the left; Color, Layers, History and the other panels are on the right. Drag
 any panel's tab to float or re-dock it, and use Window ▸ Workspace to switch
-layouts or reset them.
+layouts or reset them. Home can be closed like any other tab; Window ▸ Home
+brings it back.
 
 If pen pressure isn't registering, check Edit ▸ Preferences ▸ Tablet & Pen.
 

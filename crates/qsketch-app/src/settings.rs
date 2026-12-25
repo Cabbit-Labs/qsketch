@@ -1078,6 +1078,7 @@ pub struct PaintSettings {
     pub brush: BrushSettings,
     pub pencil: BrushSettings,
     pub eraser: BrushSettings,
+    pub pixel_eraser: BrushSettings,
     pub select_brush: BrushSettings,
     pub smudge: BrushSettings,
     pub blur: BrushSettings,
@@ -1096,6 +1097,13 @@ impl Default for PaintSettings {
             brush: BrushSettings::preset("Hard Round"),
             pencil: BrushSettings::preset("Pixel"),
             eraser: BrushSettings { name: "Eraser".into(), ..BrushSettings::preset("Hard Round") },
+            pixel_eraser: BrushSettings {
+                name: "Pixel Eraser".into(),
+                size: 4.0,
+                tip: qsketch_core::brush::SQUARE_TIP.into(),
+                pixel_perfect: false,
+                ..BrushSettings::preset("Pixel")
+            },
             select_brush: BrushSettings {
                 name: "Selection".into(),
                 size: 24.0,
@@ -1305,6 +1313,7 @@ impl Settings {
         self.paint.brush.clamp();
         self.paint.pencil.clamp();
         self.paint.eraser.clamp();
+        self.paint.pixel_eraser.clamp();
         self.paint.select_brush.clamp();
         for p in &mut self.paint.presets {
             p.clamp();

@@ -16,6 +16,9 @@ struct DragLayer(usize);
 
 const ICON_FAMILY: fn() -> egui::FontFamily = crate::ui::iconset::family;
 const INDENT: f32 = 14.0;
+/// Size of the footer's icons, and the height they take with the line above.
+const FOOTER_ICON: f32 = 24.0;
+const FOOTER_H: f32 = FOOTER_ICON + 6.0;
 
 /// How a row click changes the selection.
 enum Click {
@@ -111,6 +114,16 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) {
     let s = entry.doc.state_mut();
     let active = s.active.min(s.layers.len() - 1);
     let n = s.layers.len();
+
+    // The footer first, on the panel's bottom edge: however short the panel is,
+    // the header and the list make do with the room above its icons.
+    let full = ui.available_rect_before_wrap();
+    let footer_top = (full.bottom() - FOOTER_H).max(full.top());
+    let (body, foot) = full.split_top_bottom_at_y(footer_top);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(foot), |ui| footer(ui, keymap, pending));
+    let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
+    body_ui.shrink_clip_rect(body);
+    let ui = &mut body_ui;
 
     // --- header: blend mode + opacity -----------------------------------
     ui.horizontal(|ui| {
@@ -239,8 +252,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) {
     // carry only a folder glyph and take a lot less.
     let row_h = 32.0;
     let group_h = 22.0;
-    let footer_h = 30.0;
-    let list_h = (ui.available_height() - footer_h).max(row_h);
+    let list_h = ui.available_height().max(0.0);
     let rename_id = ui.id().with("rename");
     let mut renaming = ui.data(|d| d.get_temp::<Rename>(rename_id));
     let multi = selected_ids.len() > 1;
@@ -924,42 +936,6 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) {
         state.eye_drag = start_sweep;
     }
 
-    // --- footer --------------------------------------------------------------
-    ui.separator();
-    ui.horizontal(|ui| {
-        let tip = |a: Action| {
-            let k = keymap.primary_text(a);
-            if k.is_empty() {
-                a.label().to_string()
-            } else {
-                format!("{} ({k})", a.label())
-            }
-        };
-        if icon_button(ui, icons::PLUS, &tip(Action::NewLayer), 24.0, false).clicked() {
-            pending.push(Action::NewLayer);
-        }
-        if icon_button(ui, icons::FOLDER_PLUS, &tip(Action::GroupLayers), 24.0, false).clicked() {
-            pending.push(Action::GroupLayers);
-        }
-        if icon_button(ui, icons::COPY, &tip(Action::DuplicateLayer), 24.0, false).clicked() {
-            pending.push(Action::DuplicateLayer);
-        }
-        if icon_button(ui, icons::ARROW_LINE_DOWN, &tip(Action::MergeDown), 24.0, false).clicked() {
-            pending.push(Action::MergeDown);
-        }
-        if icon_button(ui, icons::ARROW_UP, &tip(Action::LayerUp), 24.0, false).clicked() {
-            pending.push(Action::LayerUp);
-        }
-        if icon_button(ui, icons::ARROW_DOWN, &tip(Action::LayerDown), 24.0, false).clicked() {
-            pending.push(Action::LayerDown);
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if icon_button(ui, icons::TRASH, &tip(Action::DeleteLayer), 24.0, false).clicked() {
-                pending.push(Action::DeleteLayer);
-            }
-        });
-    });
-
     // --- undoable edits ------------------------------------------------------
     // These commit, so anything still floating over the document lands first
     // (see `AppState::settle`); that needs the panel's borrows to be over.
@@ -999,9 +975,82 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) {
     }
 }
 
+/// The toolbar under the list, exactly [`FOOTER_H`] tall.
+fn footer(ui: &mut Ui, keymap: &crate::actions::Keymap, pending: &mut Vec<Action>) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.add(egui::Separator::default().horizontal().spacing(FOOTER_H - FOOTER_ICON));
+    ui.horizontal(|ui| {
+        let mut button = |ui: &mut Ui, glyph: &str, a: Action| {
+            let key = keymap.primary_text(a);
+            let tip = if key.is_empty() { a.label().to_string() } else { format!("{} ({key})", a.label()) };
+            if icon_button(ui, glyph, &tip, FOOTER_ICON, false).clicked() {
+                pending.push(a);
+            }
+        };
+        for (glyph, a) in [
+            (icons::PLUS, Action::NewLayer),
+            (icons::FOLDER_PLUS, Action::GroupLayers),
+            (icons::COPY, Action::DuplicateLayer),
+            (icons::ARROW_LINE_DOWN, Action::MergeDown),
+            (icons::ARROW_UP, Action::LayerUp),
+            (icons::ARROW_DOWN, Action::LayerDown),
+        ] {
+            button(ui, glyph, a);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            button(ui, icons::TRASH, Action::DeleteLayer);
+        });
+    });
+}
+
 /// Outline of an unticked (hidden) visibility box: the palette's dim text, not
 /// a fixed gray — on tinted chrome (a pink theme, say) a gray is both
 /// off-palette and hard to see.
 fn hidden_eye_color(ui: &Ui) -> Color32 {
     crate::ui::theme::dim_text(ui.visuals())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The footer's icons are inside the panel at any height, down to one that
+    /// has room for nothing else.
+    #[test]
+    fn the_footer_icons_stay_inside_the_panel() {
+        for height in [FOOTER_H, 60.0, 90.0, 130.0, 400.0] {
+            let mut state = AppState::new(crate::settings::Settings::default());
+            let mut doc = qsketch_core::Document::new(8, 8, None, "doc");
+            for _ in 0..12 {
+                doc.state_mut().add_layer("Layer", None);
+            }
+            state.add_document(doc);
+            let ctx = egui::Context::default();
+            crate::ui::theme::install_fonts(&ctx, false);
+            let panel = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(260.0, height));
+            let mut icons_at: Vec<egui::Rect> = Vec::new();
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |root| {
+                    let mut child = root.new_child(egui::UiBuilder::new().max_rect(panel));
+                    child.set_clip_rect(panel);
+                    ui(&mut child, &mut state);
+                });
+                out.textures_delta.clear();
+                icons_at = out
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::Shape::Text(t) if [icons::PLUS, icons::TRASH].contains(&t.galley.text()) => {
+                            Some(t.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            }
+            assert_eq!(icons_at.len(), 2, "both ends of the footer are drawn at height {height}");
+            for r in icons_at {
+                assert!(panel.contains_rect(r), "{r:?} sticks out of a panel {height} tall");
+            }
+        }
+    }
 }

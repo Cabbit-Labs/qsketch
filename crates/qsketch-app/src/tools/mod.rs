@@ -45,6 +45,8 @@ pub enum ToolKind {
     Brush,
     Pencil,
     Eraser,
+    /// The eraser for pixel art: hard-edged, with a square or a round tip.
+    PixelEraser,
     Fill,
     Gradient,
     Line,
@@ -72,7 +74,7 @@ pub enum ToolKind {
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 29] = [
+    pub const ALL: [ToolKind; 30] = [
         ToolKind::Move,
         ToolKind::RectSelect,
         ToolKind::EllipseSelect,
@@ -88,6 +90,7 @@ impl ToolKind {
         ToolKind::Brush,
         ToolKind::Pencil,
         ToolKind::Eraser,
+        ToolKind::PixelEraser,
         ToolKind::Smudge,
         ToolKind::Blur,
         ToolKind::Clone,
@@ -130,6 +133,7 @@ impl ToolKind {
             ToolKind::Brush => "Brush",
             ToolKind::Pencil => "Pencil",
             ToolKind::Eraser => "Eraser",
+            ToolKind::PixelEraser => "Pixel Eraser",
             ToolKind::Smudge => "Smudge",
             ToolKind::Blur => "Blur",
             ToolKind::Clone => "Clone Stamp",
@@ -170,6 +174,7 @@ impl ToolKind {
             ToolKind::Brush => icons::PAINT_BRUSH,
             ToolKind::Pencil => icons::PENCIL_SIMPLE,
             ToolKind::Eraser => icons::ERASER,
+            ToolKind::PixelEraser => icons::BACKSPACE,
             ToolKind::Smudge => icons::HAND_SWIPE_RIGHT,
             ToolKind::Blur => icons::DROP,
             ToolKind::Clone => icons::STAMP,
@@ -200,6 +205,7 @@ impl ToolKind {
             ToolKind::Brush
             | ToolKind::Pencil
             | ToolKind::Eraser
+            | ToolKind::PixelEraser
             | ToolKind::Smudge
             | ToolKind::Blur
             | ToolKind::Clone
@@ -226,8 +232,26 @@ impl ToolKind {
     pub fn is_paint(self) -> bool {
         matches!(
             self,
-            ToolKind::Brush | ToolKind::Pencil | ToolKind::Eraser | ToolKind::Smudge | ToolKind::Blur | ToolKind::Clone
+            ToolKind::Brush
+                | ToolKind::Pencil
+                | ToolKind::Eraser
+                | ToolKind::PixelEraser
+                | ToolKind::Smudge
+                | ToolKind::Blur
+                | ToolKind::Clone
         )
+    }
+
+    /// The tools with a pixel switch of their own (anti-aliasing off, in the
+    /// options bar), which outline the exact pixels they mark.
+    pub fn has_pixel_switch(self) -> bool {
+        matches!(self, ToolKind::Pencil | ToolKind::Eraser | ToolKind::PixelEraser)
+    }
+
+    /// Made for work pixel by pixel: these also show the exact point the
+    /// pointer is at, inside the pixel they outline.
+    pub fn is_pixel_tool(self) -> bool {
+        matches!(self, ToolKind::Pencil | ToolKind::PixelEraser)
     }
 
     /// Tools that lay down brush dabs. The Rectangle and Ellipse tools do not:
@@ -238,6 +262,7 @@ impl ToolKind {
             ToolKind::Brush
                 | ToolKind::Pencil
                 | ToolKind::Eraser
+                | ToolKind::PixelEraser
                 | ToolKind::Line
                 | ToolKind::SelectBrush
                 | ToolKind::Smudge
@@ -275,6 +300,7 @@ impl ToolKind {
             ToolKind::Brush
             | ToolKind::Pencil
             | ToolKind::Eraser
+            | ToolKind::PixelEraser
             | ToolKind::Smudge
             | ToolKind::Blur
             | ToolKind::Clone => egui::CursorIcon::None,
@@ -757,6 +783,7 @@ pub fn handle(state: &mut AppState, doc_id: DocId, ev: CanvasEvent) {
         ToolKind::Brush
         | ToolKind::Pencil
         | ToolKind::Eraser
+        | ToolKind::PixelEraser
         | ToolKind::SelectBrush
         | ToolKind::Smudge
         | ToolKind::Blur

@@ -95,10 +95,25 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) {
         state.close_floating_requests.push(crate::workspace::PanelKind::BrushSettings);
     }
     {
-        let AppState { brush, pencil, eraser, smudge, blur, clone, library, brush_page, fg, bg, presets, .. } = state;
+        let AppState {
+            brush,
+            pencil,
+            eraser,
+            pixel_eraser,
+            smudge,
+            blur,
+            clone,
+            library,
+            brush_page,
+            fg,
+            bg,
+            presets,
+            ..
+        } = state;
         let b: &mut BrushSettings = match tool {
             ToolKind::Pencil => pencil,
             ToolKind::Eraser => eraser,
+            ToolKind::PixelEraser => pixel_eraser,
             ToolKind::Smudge => smudge,
             ToolKind::Blur => blur,
             ToolKind::Clone => clone,
@@ -630,7 +645,7 @@ fn tip_page(
         ui.add_space(2.0);
         ui.label(egui::RichText::new("Edge softness").strong()).on_hover_text(EDGE_SOFTNESS_TIP);
         edge_softness_slider(ui, b);
-    } else if tool != ToolKind::Pencil {
+    } else if !tool.is_pixel_tool() {
         ui.label(egui::RichText::new("Hardness applies to the round tip only.").weak().small());
     }
     heading(ui, "Spacing");
@@ -1082,6 +1097,7 @@ fn run_deferred(ui: &mut Ui, state: &mut AppState, tool: ToolKind, deferred: Vec
                 fix(&mut state.brush);
                 fix(&mut state.pencil);
                 fix(&mut state.eraser);
+                fix(&mut state.pixel_eraser);
                 state.presets.iter_mut().for_each(fix);
             }
             Deferred::OpenFolder(kind) => {

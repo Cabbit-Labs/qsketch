@@ -253,6 +253,8 @@ pub struct Dialogs {
     pub filter: Option<filter::FilterDialog>,
     pub layer_props: Option<LayerPropsDialog>,
     pub close_confirm: Option<CloseConfirm>,
+    /// The document that was in front before a close prompt brought up its own.
+    pub close_return: Option<DocId>,
     pub save_confirm: Option<SaveConfirm>,
     pub settings: Option<settings::SettingsDialog>,
     pub share: Option<share::ShareDialog>,
@@ -1200,10 +1202,7 @@ fn show_save_confirm(ctx: &Context, state: &mut AppState) {
     }
     if crate::files::write_document(state, doc_id, &path) {
         if let Some(then) = then {
-            crate::files::force_close(state, doc_id);
-            if then == AfterClose::Quit {
-                state.quit_requested = true;
-            }
+            finish_close(state, doc_id, then);
         }
     } else {
         abort_close(state, then.is_some());
@@ -1216,8 +1215,23 @@ fn show_save_confirm(ctx: &Context, state: &mut AppState) {
 /// Cancel would seem to do nothing.
 fn abort_close(state: &mut AppState, queued: bool) {
     state.quit_requested = false;
+    // The user stays with the file they were asked about.
+    state.dialogs.close_return = None;
     if queued {
         state.close_doc_requests.clear();
+    }
+}
+
+/// Close a document for good, carry on with a quit, and go back to the
+/// document that was in front before the prompt.
+pub fn finish_close(state: &mut AppState, doc_id: DocId, then: AfterClose) {
+    crate::files::force_close(state, doc_id);
+    let back = state.dialogs.close_return.take();
+    if then == AfterClose::Quit {
+        state.quit_requested = true;
+    } else if let Some(id) = back.filter(|id| state.doc(*id).is_some()) {
+        state.active_doc = Some(id);
+        state.focus_doc_request = Some(id);
     }
 }
 
@@ -1225,10 +1239,25 @@ fn show_close_confirm(ctx: &Context, state: &mut AppState) {
     let Some(c) = state.dialogs.close_confirm.as_ref() else { return };
     let doc_id = c.doc;
     let then = c.then;
-    let title = state.doc(doc_id).map(|d| d.doc.title.clone()).unwrap_or_default();
+    let (title, path) = state.doc(doc_id).map(|d| (d.doc.title.clone(), d.doc.path.clone())).unwrap_or_default();
     let mut choice: Option<CloseChoice> = None;
-    let (_, closed) = modal(ctx, "close_confirm", "Unsaved Changes", 360.0, |ui| {
-        ui.label(format!("Save changes to \"{title}\" before closing?"));
+    // Near the top and over a light shade, so the picture stays in view.
+    let id = egui::Id::new("close_confirm");
+    let modal = egui::Modal::new(id)
+        .area(egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, [0.0, 84.0]))
+        .backdrop_color(egui::Color32::from_black_alpha(50));
+    let resp = modal.show(ctx, |ui| {
+        ui.set_width(380.0);
+        ui.heading("Unsaved Changes");
+        ui.add_space(6.0);
+        ui.label("Save changes to this file before closing?");
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new(&title).strong().size(15.0)).truncate());
+        let place = match path.as_deref().and_then(|p| p.parent()) {
+            Some(dir) => dir.display().to_string(),
+            None => "Not saved to disk yet".to_string(),
+        };
+        ui.add(egui::Label::new(RichText::new(place).weak().small()).truncate());
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             if ui.button("Don't Save").clicked() {
@@ -1246,7 +1275,7 @@ fn show_close_confirm(ctx: &Context, state: &mut AppState) {
             });
         });
     });
-    if closed && choice.is_none() {
+    if resp.should_close() && choice.is_none() {
         choice = Some(CloseChoice::Cancel);
     }
     let Some(choice) = choice else { return };
@@ -1257,18 +1286,10 @@ fn show_close_confirm(ctx: &Context, state: &mut AppState) {
 fn apply_close_choice(state: &mut AppState, doc_id: DocId, then: AfterClose, choice: CloseChoice) {
     match choice {
         CloseChoice::Cancel => abort_close(state, true),
-        CloseChoice::Discard => {
-            crate::files::force_close(state, doc_id);
-            if then == AfterClose::Quit {
-                state.quit_requested = true;
-            }
-        }
+        CloseChoice::Discard => finish_close(state, doc_id, then),
         CloseChoice::Save => {
             if crate::files::save_then(state, doc_id, Some(then)) {
-                crate::files::force_close(state, doc_id);
-                if then == AfterClose::Quit {
-                    state.quit_requested = true;
-                }
+                finish_close(state, doc_id, then);
             } else if state.dialogs.save_confirm.is_some() {
                 // The format-warning dialog carries the close forward.
             } else {
@@ -1332,6 +1353,21 @@ mod tests {
         assert!(state.close_doc_requests.is_empty(), "nothing queued to re-prompt");
         assert!(!state.quit_requested);
         assert_eq!(state.docs.len(), 3, "nothing closed");
+    }
+
+    #[test]
+    fn closing_goes_back_to_the_document_that_was_in_front() {
+        let (mut state, ids) = state_with_docs(3);
+        // The prompt brought up the first document from behind the third.
+        state.active_doc = Some(ids[0]);
+        state.dialogs.close_return = Some(ids[2]);
+        apply_close_choice(&mut state, ids[0], AfterClose::Nothing, CloseChoice::Discard);
+        assert_eq!((state.active_doc, state.focus_doc_request), (Some(ids[2]), Some(ids[2])));
+        // Cancel stays with the file that was asked about.
+        state.active_doc = Some(ids[1]);
+        state.dialogs.close_return = Some(ids[2]);
+        apply_close_choice(&mut state, ids[1], AfterClose::Nothing, CloseChoice::Cancel);
+        assert_eq!((state.active_doc, state.dialogs.close_return), (Some(ids[1]), None));
     }
 
     #[test]

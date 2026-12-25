@@ -310,12 +310,15 @@ impl QSketchApp {
             return;
         };
         if d.doc.is_modified() && self.state.settings.general.confirm_close {
+            // Bring up the file the question is about; closing it goes back to
+            // the one that was in front.
+            self.state.dialogs.close_return = self.state.active_doc.filter(|a| *a != id);
+            self.state.active_doc = Some(id);
+            self.state.focus_doc_request = None;
+            self.workspace.focus_document(id);
             self.state.dialogs.close_confirm = Some(CloseConfirm { doc: id, then });
         } else {
-            crate::files::force_close(&mut self.state, id);
-            if then == AfterClose::Quit {
-                self.state.quit_requested = true;
-            }
+            dialogs::finish_close(&mut self.state, id, then);
         }
     }
 
@@ -397,7 +400,7 @@ impl QSketchApp {
         // pointer flags): temporarily erase, like any pen-aware paint app.
         let eraser_end = self.state.settings.tablet.eraser_tip_switches_tool
             && (self.state.pen.eraser || crate::win_pointer::eraser())
-            && self.state.tool != ToolKind::Eraser;
+            && !matches!(self.state.tool, ToolKind::Eraser | ToolKind::PixelEraser);
         let pick_held = {
             let mods = ctx.input(|i| i.modifiers);
             self.state.settings.mouse.pick_modifiers_held(mods) && self.state.tool.uses_color()
@@ -524,7 +527,7 @@ impl QSketchApp {
                         let t = if delta.y > 0.0 { Trigger::WheelUp } else { Trigger::WheelDown };
                         if let Some(action) = self.state.keymap.lookup_trigger(t, *modifiers) {
                             consume_wheel = true;
-                            self.perform(action, ctx);
+                            self.perform_shortcut(action, ctx);
                         }
                     }
                     continue;
@@ -533,7 +536,7 @@ impl QSketchApp {
                     if let Some(t) = Trigger::from_pointer_button(*button) {
                         consume_extra = true;
                         if let Some(action) = self.state.keymap.lookup_trigger(t, *modifiers) {
-                            self.perform(action, ctx);
+                            self.perform_shortcut(action, ctx);
                         }
                     }
                     continue;
@@ -627,7 +630,7 @@ impl QSketchApp {
                 if repeat && !action.repeatable() {
                     continue;
                 }
-                self.perform(action, ctx);
+                self.perform_shortcut(action, ctx);
             }
         }
         if consume_wheel || consume_extra {
@@ -1456,6 +1459,7 @@ impl QSketchApp {
             top_menu(ui, "Filter", |ui| self.filter_menu(ui, has_doc));
             top_menu(ui, "Window", |ui| {
                 for (a, k) in [
+                    (Action::ShowHome, PanelKind::Home),
                     (Action::ShowTools, PanelKind::Tools),
                     (Action::ShowLayers, PanelKind::Layers),
                     (Action::ShowHistory, PanelKind::History),
@@ -1502,6 +1506,9 @@ impl QSketchApp {
                 });
                 self.menu_item(ui, Action::NextDocument, several);
                 self.menu_item(ui, Action::PrevDocument, several);
+                let tabs = self.state.docs.len() + self.workspace.is_panel_open(&PanelKind::Home) as usize > 1;
+                self.menu_item(ui, Action::NextTab, tabs);
+                self.menu_item(ui, Action::PrevTab, tabs);
                 ui.separator();
                 let docs: Vec<(DocId, String)> =
                     self.state.docs.iter().map(|d| (d.id, d.doc.display_title())).collect();
@@ -1696,7 +1703,7 @@ impl QSketchApp {
                 }
                 let tool = self.state.effective_tool();
                 let hint = match tool {
-                    ToolKind::Brush | ToolKind::Pencil | ToolKind::Eraser => {
+                    ToolKind::Brush | ToolKind::Pencil | ToolKind::Eraser | ToolKind::PixelEraser => {
                         "Shift+click: straight line (Shift+Ctrl: snap angle) · [ ]: size · Alt or right-click: pick · middle-drag: pan"
                     }
                     ToolKind::RectSelect | ToolKind::EllipseSelect | ToolKind::Lasso => {
@@ -1764,6 +1771,13 @@ impl QSketchApp {
     // ---------------------------------------------------------------------
     // Actions
 
+    /// Run an action from its shortcut. The Brush's covers the Pencil as well
+    /// (see `AppState::ink_tool`); its toolbar button is always the Brush.
+    fn perform_shortcut(&mut self, action: Action, ctx: &Context) {
+        let action = if action == Action::ToolBrush { Action::for_tool(self.state.ink_tool()) } else { action };
+        self.perform(action, ctx);
+    }
+
     fn perform(&mut self, action: Action, ctx: &Context) {
         if let Some(tool) = action.tool() {
             self.state.set_tool(tool);
@@ -1820,6 +1834,12 @@ impl QSketchApp {
                 if let Some(id) = self.state.document_from_active(step) {
                     self.state.active_doc = Some(id);
                     self.workspace.focus_document(id);
+                }
+            }
+            Action::NextTab | Action::PrevTab => {
+                let step = if action == Action::NextTab { 1 } else { -1 };
+                if let Some(PanelKind::Document(id)) = self.workspace.step_tab(step, active) {
+                    self.state.active_doc = Some(id);
                 }
             }
             Action::ArrangeSideBySide | Action::ArrangeStacked | Action::ArrangeGrid | Action::ArrangeTabs => {
@@ -2632,6 +2652,7 @@ impl QSketchApp {
                 self.state.fg = qsketch_core::Rgba8::BLACK;
                 self.state.bg = qsketch_core::Rgba8::WHITE;
             }
+            Action::ShowHome => self.state.show_panel_requests.push(PanelKind::Home),
             Action::ShowTools => self.state.show_panel_requests.push(PanelKind::Tools),
             Action::ShowLayers => self.state.show_panel_requests.push(PanelKind::Layers),
             Action::ShowHistory => self.state.show_panel_requests.push(PanelKind::History),

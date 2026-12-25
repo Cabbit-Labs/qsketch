@@ -255,6 +255,9 @@ pub struct AppState {
 
     pub tool: ToolKind,
     pub temp_tool: Option<(ToolKind, TempReason)>,
+    /// Brush or Pencil, whichever was selected last: what the Brush key goes
+    /// back to from any other tool.
+    pub last_ink: ToolKind,
     pub session: Option<ToolSession>,
     pub session_doc: Option<DocId>,
     pub tool_opts: ToolOptions,
@@ -287,6 +290,7 @@ pub struct AppState {
     pub brush: BrushSettings,
     pub pencil: BrushSettings,
     pub eraser: BrushSettings,
+    pub pixel_eraser: BrushSettings,
     /// Brush used by the Selection Brush tool (paints selection, not pixels).
     pub select_brush: BrushSettings,
     pub smudge: BrushSettings,
@@ -398,6 +402,7 @@ impl AppState {
             next_doc_id: 1,
             tool: ToolKind::Brush,
             temp_tool: None,
+            last_ink: ToolKind::Brush,
             session: None,
             session_doc: None,
             tool_opts: ToolOptions::default(),
@@ -417,6 +422,7 @@ impl AppState {
             brush: paint.brush,
             pencil: paint.pencil,
             eraser: paint.eraser,
+            pixel_eraser: paint.pixel_eraser,
             select_brush: paint.select_brush,
             smudge: paint.smudge,
             blur: paint.blur,
@@ -477,7 +483,20 @@ impl AppState {
         self.temp_tool.map(|(t, _)| t).unwrap_or(self.tool)
     }
 
+    /// The tool the Brush key selects: from the Brush the Pencil and the other
+    /// way round, from any other tool the one of the two used last.
+    pub fn ink_tool(&self) -> ToolKind {
+        match self.tool {
+            ToolKind::Brush => ToolKind::Pencil,
+            ToolKind::Pencil => ToolKind::Brush,
+            _ => self.last_ink,
+        }
+    }
+
     pub fn set_tool(&mut self, tool: ToolKind) {
+        if matches!(tool, ToolKind::Brush | ToolKind::Pencil) {
+            self.last_ink = tool;
+        }
         if self.tool != tool {
             self.cancel_session();
             // Switching tools finalizes a floating paste (Photoshop behavior) or text.
@@ -694,6 +713,7 @@ impl AppState {
             ToolKind::Brush | ToolKind::Line => Some(&self.brush),
             ToolKind::Pencil => Some(&self.pencil),
             ToolKind::Eraser => Some(&self.eraser),
+            ToolKind::PixelEraser => Some(&self.pixel_eraser),
             ToolKind::SelectBrush => Some(&self.select_brush),
             ToolKind::Smudge => Some(&self.smudge),
             ToolKind::Blur => Some(&self.blur),
@@ -712,6 +732,7 @@ impl AppState {
             ToolKind::Brush | ToolKind::Line => Some(&mut self.brush),
             ToolKind::Pencil => Some(&mut self.pencil),
             ToolKind::Eraser => Some(&mut self.eraser),
+            ToolKind::PixelEraser => Some(&mut self.pixel_eraser),
             ToolKind::SelectBrush => Some(&mut self.select_brush),
             ToolKind::Smudge => Some(&mut self.smudge),
             ToolKind::Blur => Some(&mut self.blur),
@@ -745,6 +766,7 @@ impl AppState {
         self.settings.paint.brush = self.brush.clone();
         self.settings.paint.pencil = self.pencil.clone();
         self.settings.paint.eraser = self.eraser.clone();
+        self.settings.paint.pixel_eraser = self.pixel_eraser.clone();
         self.settings.paint.select_brush = self.select_brush.clone();
         self.settings.paint.smudge = self.smudge.clone();
         self.settings.paint.blur = self.blur.clone();
@@ -807,6 +829,23 @@ mod tests {
     }
 
     #[test]
+    fn the_brush_key_swaps_brush_and_pencil_and_remembers_which() {
+        let (mut state, _) = app_with_docs(1);
+        state.set_tool(ToolKind::Brush);
+        state.set_tool(state.ink_tool());
+        assert_eq!(state.tool, ToolKind::Pencil, "again swaps");
+        for other in [ToolKind::Eraser, ToolKind::PixelEraser, ToolKind::Move] {
+            state.set_tool(other);
+        }
+        state.set_tool(state.ink_tool());
+        assert_eq!(state.tool, ToolKind::Pencil, "back to the one in use before the eraser");
+        state.set_tool(state.ink_tool());
+        assert_eq!(state.tool, ToolKind::Brush);
+        state.set_tool(ToolKind::Eraser);
+        assert_eq!(state.ink_tool(), ToolKind::Brush);
+    }
+
+    #[test]
     fn reopen_closed_goes_newest_first_across_documents_and_panels() {
         let (mut state, ids) = app_with_docs(2);
         crate::files::force_close(&mut state, ids[0]);
@@ -860,13 +899,13 @@ mod tests {
 
 /// The brush `tool` ends up with when `preset` is picked for it.
 ///
-/// The Pencil and the Eraser carry a pixel switch of their own (anti-aliasing
+/// The Pencil and the erasers carry a pixel switch of their own (anti-aliasing
 /// off, in the options bar). A preset may turn it off, as Pixel does, but
 /// never back on: picking the Flat Marker for a pixel pencil changes its tip,
 /// not what kind of tool it is. With anti-aliasing on, a dab follows the
 /// pointer inside a pixel and its edge shifts from dab to dab.
 pub fn adopt_preset(tool: ToolKind, current: &BrushSettings, preset: BrushSettings) -> BrushSettings {
-    if !matches!(tool, ToolKind::Pencil | ToolKind::Eraser) || current.antialias || !preset.antialias {
+    if !tool.has_pixel_switch() || current.antialias || !preset.antialias {
         return preset;
     }
     BrushSettings { antialias: false, pixel_perfect: current.pixel_perfect, ..preset }
@@ -881,7 +920,7 @@ mod preset_tests {
         let pixel = BrushSettings::preset("Pixel");
         let marker = BrushSettings::preset("Flat Marker");
         assert!(!pixel.antialias && pixel.pixel_perfect && marker.antialias);
-        for tool in [ToolKind::Pencil, ToolKind::Eraser] {
+        for tool in [ToolKind::Pencil, ToolKind::Eraser, ToolKind::PixelEraser] {
             let got = adopt_preset(tool, &pixel, marker.clone());
             assert!(!got.antialias && got.pixel_perfect, "{tool:?} kept its pixel switch");
             assert_eq!((got.tip.as_str(), got.size), (marker.tip.as_str(), marker.size), "and took the preset");

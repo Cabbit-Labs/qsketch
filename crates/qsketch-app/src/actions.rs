@@ -318,6 +318,7 @@ actions! {
     ToolBrush => (Tools, "Brush", ["B"]),
     ToolPencil => (Tools, "Pencil", ["N"]),
     ToolEraser => (Tools, "Eraser", ["E"]),
+    ToolPixelEraser => (Tools, "Pixel Eraser", ["Shift+E"]),
     ToolSmudge => (Tools, "Smudge", []),
     ToolBlur => (Tools, "Blur", []),
     ToolClone => (Tools, "Clone Stamp", ["S"]),
@@ -373,6 +374,7 @@ actions! {
     ToggleContinuous => (Animation, "Continuous Layer", []),
     ToggleOnionSkin => (Animation, "Onion Skin", ["F3"]),
     // Window
+    ShowHome => (Window, "Home", []),
     ShowTools => (Window, "Tools", []),
     ShowTimeline => (Window, "Timeline", ["F10"]),
     ShowRig => (Window, "Rig", []),
@@ -391,6 +393,8 @@ actions! {
     ResetLayout => (Window, "Reset Workspace", []),
     NextDocument => (Window, "Next Document", ["Ctrl+Tab"]),
     PrevDocument => (Window, "Previous Document", ["Ctrl+Shift+Tab"]),
+    NextTab => (Window, "Next Tab", ["Ctrl+PageDown"]),
+    PrevTab => (Window, "Previous Tab", ["Ctrl+PageUp"]),
     // Help
     KeyboardShortcuts => (Help, "Keyboard Shortcuts…", ["Ctrl+Alt+Shift+K"]),
     CheckForUpdates => (Help, "Check for Updates…", []),
@@ -413,6 +417,7 @@ impl Action {
             Action::ToolBrush => ToolKind::Brush,
             Action::ToolPencil => ToolKind::Pencil,
             Action::ToolEraser => ToolKind::Eraser,
+            Action::ToolPixelEraser => ToolKind::PixelEraser,
             Action::ToolSmudge => ToolKind::Smudge,
             Action::ToolBlur => ToolKind::Blur,
             Action::ToolClone => ToolKind::Clone,
@@ -448,6 +453,7 @@ impl Action {
             ToolKind::Brush => Action::ToolBrush,
             ToolKind::Pencil => Action::ToolPencil,
             ToolKind::Eraser => Action::ToolEraser,
+            ToolKind::PixelEraser => Action::ToolPixelEraser,
             ToolKind::Smudge => Action::ToolSmudge,
             ToolKind::Blur => Action::ToolBlur,
             ToolKind::Clone => Action::ToolClone,
@@ -486,6 +492,8 @@ impl Action {
                 | Action::LayerDown
                 | Action::SelectLayerAbove
                 | Action::SelectLayerBelow
+                | Action::NextTab
+                | Action::PrevTab
         )
     }
 }

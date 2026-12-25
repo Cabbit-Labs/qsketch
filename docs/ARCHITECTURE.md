@@ -224,7 +224,7 @@ button). `tools::handle()` routes the event to the active tool's handler
 based on `ToolKind` (paint/shape/marquee/lasso/wand/move/crop/eyedropper/
 fill/gradient/zoom/hand/rotate), which may start, continue or finish a
 `ToolSession` (e.g. `Stroke { engine: StrokeEngine, .. }` for brush/pencil/
-eraser).
+erasers).
 
 Pressure arrives from one of two sources:
 
@@ -348,7 +348,11 @@ from `PanelKind::Document(DocId)`, one tab per open document. The
 `TabViewer` impl (`workspace.rs::Viewer`) dispatches each tab's `ui()` to the
 matching module under `panels/` (or `canvas::show()` for documents), routes
 document-tab closes through `AppState::close_doc_requests` so unsaved-changes
-prompts can intercept them, and never lets the Home tab close. The active
+prompts can intercept them. Home and the documents share the canvas area;
+when the last of them leaves the main window, `PanelKind::Backdrop` takes
+the tab's place (`Workspace::keep_center`, `take_center_tab`), or egui_dock
+would give the area to the panels around it. It draws the pattern in
+`ui/backdrop.rs` over its own tab bar, and goes when a tab comes back. The active
 document (`AppState::active_doc`, what Layers, History and the menus act
 on) follows the dock's focused leaf, except that a canvas that is pressed
 or drawn on wins: it posts `AppState::focus_doc_request`, and the workspace

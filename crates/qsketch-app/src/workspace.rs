@@ -32,6 +32,9 @@ pub enum PanelKind {
     Timeline,
     /// Bone tool controls: animations, key track, IK, meshes.
     Rig,
+    /// What holds the canvas area open while neither Home nor a document is in
+    /// it: a drawn pattern, no tab. See [`Workspace::keep_center`].
+    Backdrop,
 }
 
 impl PanelKind {
@@ -73,13 +76,19 @@ impl PanelKind {
             PanelKind::Tileset => "Tileset",
             PanelKind::Timeline => "Timeline",
             PanelKind::Rig => "Rig",
+            PanelKind::Backdrop => "Canvas",
         }
+    }
+
+    /// Home and the documents: the tabs of the canvas area.
+    pub fn is_center(&self) -> bool {
+        matches!(self, PanelKind::Home | PanelKind::Document(_))
     }
 
     /// Color-coding family of the panel (`None` for documents / Home).
     pub fn section(&self) -> Option<Section> {
         match self {
-            PanelKind::Home | PanelKind::Document(_) => None,
+            PanelKind::Home | PanelKind::Document(_) | PanelKind::Backdrop => None,
             PanelKind::Tools => Some(Section::Tools),
             PanelKind::Layers | PanelKind::History | PanelKind::Timeline | PanelKind::Rig => Some(Section::Layers),
             PanelKind::Color | PanelKind::Swatches | PanelKind::Palette | PanelKind::Tileset => Some(Section::Color),
@@ -107,6 +116,7 @@ impl PanelKind {
             PanelKind::Tileset => icons::SQUARES_FOUR,
             PanelKind::Timeline => icons::FILM_STRIP,
             PanelKind::Rig => icons::BONE,
+            PanelKind::Backdrop => icons::IMAGE,
         }
     }
 }
@@ -198,10 +208,7 @@ impl Workspace {
     }
 
     pub fn from_json(json: &str) -> Option<Self> {
-        // A leaf that was never shown (created and closed within one session)
-        // carries a non-finite rect, which serde_json wrote as `null`; the
-        // rects are recomputed on the first frame, so any number will do.
-        let json = json.replace(":null", ":0.0");
+        let json = numbers_for_nulls(json);
         let mut dock: DockState<PanelKind> = serde_json::from_str(&json).ok()?;
         // Documents never survive a restart.
         strip_documents(&mut dock);
@@ -212,7 +219,8 @@ impl Workspace {
             log::warn!("saved workspace layout is inconsistent; using the default layout");
             return None;
         }
-        if !dock.iter_all_tabs().any(|(_, t)| *t == PanelKind::Home) {
+        // Home may have been closed; the canvas area then holds the backdrop.
+        if !dock.iter_all_tabs().any(|(_, t)| matches!(t, PanelKind::Home | PanelKind::Backdrop)) {
             dock.push_to_first_leaf(PanelKind::Home);
         }
         Some(Self { dock })
@@ -221,8 +229,7 @@ impl Workspace {
     pub fn to_json(&self) -> Option<String> {
         let mut dock = self.dock.clone();
         strip_documents(&mut dock);
-        // See `from_json` for the `null`s.
-        serde_json::to_string(&dock).ok().map(|j| j.replace(":null", ":0.0"))
+        serde_json::to_string(&dock).ok().map(|j| numbers_for_nulls(&j))
     }
 
     pub fn reset(&mut self, docs: &[DocId], preset: LayoutPreset) {
@@ -236,6 +243,73 @@ impl Workspace {
         self.dock.find_tab(kind)
     }
 
+    /// The leaf of the canvas area: the empty one waiting for a document, or
+    /// the one that holds the first document, or Home.
+    fn center_leaf(&self) -> Option<NodePath> {
+        let find = |want: fn(&PanelKind) -> bool| self.dock.iter_all_tabs().find(|(_, t)| want(t));
+        find(|t| *t == PanelKind::Backdrop)
+            .or_else(|| find(|t| matches!(t, PanelKind::Document(_))))
+            .or_else(|| find(|t| *t == PanelKind::Home))
+            .map(|(p, _)| p.node_path())
+    }
+
+    /// Keep the canvas area open whatever tabs are in it. When the last of
+    /// them has gone out of the main window (Home closed, a document dragged
+    /// into a window of its own), the dock gives its space to the panels
+    /// around it; `before`, the main window's tree from ahead of that, is put
+    /// back with the backdrop in the tab's place. Once there is a tab in the
+    /// area again the backdrop goes.
+    fn keep_center(&mut self, before: Option<egui_dock::Tree<PanelKind>>) {
+        if main_center_tabs(&self.dock) > 0 {
+            if let Some(path) = self.find(&PanelKind::Backdrop) {
+                self.dock.remove_tab(path);
+            }
+        } else if self.find(&PanelKind::Backdrop).is_none() {
+            if let Some(mut tree) = before {
+                for node in tree.iter_mut() {
+                    if let Some(tab) = node.tabs_mut().and_then(|t| t.iter_mut().find(|t| t.is_center())) {
+                        *tab = PanelKind::Backdrop;
+                    }
+                }
+                *self.dock.main_surface_mut() = tree;
+            }
+        }
+    }
+
+    /// The Home or document tab `steps` along from the one in front, in the
+    /// order the tabs are shown, wrapping around. Brings it to the front and
+    /// returns it; `None` when there is nothing to step to.
+    pub fn step_tab(&mut self, steps: isize, active: Option<DocId>) -> Option<PanelKind> {
+        let focused = self.dock.find_active_focused().map(|(_, t)| t.clone()).filter(|t| t.is_center());
+        let tabs: Vec<(PanelKind, bool)> = self
+            .dock
+            .iter_all_tabs()
+            .filter(|(_, t)| t.is_center())
+            .map(|(p, t)| {
+                let front = self.dock[p.surface][p.node].get_leaf().is_some_and(|l| l.active == p.tab);
+                (t.clone(), front)
+            })
+            .collect();
+        // With the focus on a side panel: the active document if its tab is
+        // in front, or whatever is.
+        let at = tabs
+            .iter()
+            .position(|(t, _)| Some(t) == focused.as_ref())
+            .or_else(|| {
+                tabs.iter().position(|(t, front)| *front && active.map(PanelKind::Document).as_ref() == Some(t))
+            })
+            .or_else(|| tabs.iter().position(|(_, front)| *front))?;
+        let to = (at as isize + steps).rem_euclid(tabs.len() as isize) as usize;
+        if to == at {
+            return None;
+        }
+        let kind = tabs[to].0.clone();
+        let path = self.find(&kind)?;
+        self.dock.set_focused_node_and_surface(path.node_path());
+        let _ = self.dock.set_active_tab(path);
+        Some(kind)
+    }
+
     /// Open a document tab next to the other documents (or the Home tab).
     pub fn add_document(&mut self, id: DocId) {
         let kind = PanelKind::Document(id);
@@ -243,20 +317,14 @@ impl Workspace {
             let _ = self.dock.set_active_tab(path);
             return;
         }
-        // Find the leaf holding another document or Home.
-        let anchor = self
-            .dock
-            .iter_all_tabs()
-            .find(|(_, t)| matches!(t, PanelKind::Document(_)))
-            .or_else(|| self.dock.iter_all_tabs().find(|(_, t)| **t == PanelKind::Home))
-            .map(|(p, _)| NodePath { surface: p.surface, node: p.node });
-        match anchor {
+        match self.center_leaf() {
             Some(np) => {
                 self.dock.set_focused_node_and_surface(np);
                 self.dock.push_to_focused_leaf(kind);
             }
             None => self.dock.push_to_first_leaf(kind),
         }
+        self.keep_center(None);
     }
 
     /// Take a document's tab out. Closing the tab in front moves to a
@@ -280,7 +348,7 @@ impl Workspace {
             None => (false, Vec::new()),
         };
         near.sort_by_key(|(i, _)| (i.abs_diff(at), *i < at));
-        self.dock.remove_tab(path);
+        take_center_tab(&mut self.dock, path);
         prune_empty_surfaces(&mut self.dock);
         if !was_active || matches!(self.dock.find_active_focused(), Some((_, PanelKind::Document(_)))) {
             return;
@@ -319,19 +387,20 @@ impl Workspace {
         // Gather the tabs (they are all the same kind, so nothing is lost).
         for &d in docs {
             if let Some(path) = self.find(&PanelKind::Document(d)) {
-                self.dock.remove_tab(path);
+                take_center_tab(&mut self.dock, path);
             }
         }
         prune_empty_surfaces(&mut self.dock);
-        // The leaf that will hold the first document: Home's leaf on the
-        // main surface (documents always open next to Home), or the first
-        // leaf there is.
+        // The leaf that will hold the first document: Home's on the main
+        // surface, or the one the last document left empty.
         let anchor = self
             .dock
             .main_surface()
             .iter()
             .enumerate()
-            .find(|(_, n)| n.tabs().is_some_and(|t| t.contains(&PanelKind::Home)))
+            .find(|(_, n)| {
+                n.tabs().is_some_and(|t| t.iter().any(|t| matches!(t, PanelKind::Home | PanelKind::Backdrop)))
+            })
             .or_else(|| self.dock.main_surface().iter().enumerate().find(|(_, n)| n.is_leaf()))
             .map(|(i, _)| NodeIndex(i));
         let Some(anchor) = anchor else {
@@ -387,6 +456,7 @@ impl Workspace {
                 }
             }
         }
+        self.keep_center(None);
         // Make each document the active tab of its leaf, then focus `active`.
         for &d in docs {
             if let Some(path) = self.find(&PanelKind::Document(d)) {
@@ -402,6 +472,19 @@ impl Workspace {
     pub fn show_panel(&mut self, kind: PanelKind) {
         if let Some(path) = self.find(&kind) {
             let _ = self.dock.set_active_tab(path);
+            return;
+        }
+        // Home goes back in front of the documents.
+        if kind == PanelKind::Home {
+            if let Some(np) = self.center_leaf() {
+                if let Some(leaf) = self.dock[np.surface][np.node].get_leaf_mut() {
+                    leaf.insert_tab(egui_dock::TabIndex(0), kind);
+                }
+                self.dock.set_focused_node_and_surface(np);
+            } else {
+                self.dock.push_to_first_leaf(kind);
+            }
+            self.keep_center(None);
             return;
         }
         // The Timeline and Rig panels share one tabbed area under the canvas:
@@ -422,13 +505,7 @@ impl Workspace {
         // The Model panel sits beside the canvas: its point is seeing paint land on the model while painting, which a
         // floating window over the canvas hides.
         if kind == PanelKind::Model {
-            let anchor = self
-                .dock
-                .iter_all_tabs()
-                .find(|(_, t)| matches!(t, PanelKind::Document(_)))
-                .or_else(|| self.dock.iter_all_tabs().find(|(_, t)| **t == PanelKind::Home))
-                .map(|(p, _)| NodePath { surface: p.surface, node: p.node });
-            if let Some(np) = anchor {
+            if let Some(np) = self.center_leaf() {
                 let [_, right] = self.dock[np.surface].split_right(np.node, 0.5, vec![kind]);
                 self.dock.set_focused_node_and_surface(NodePath { surface: np.surface, node: right });
                 return;
@@ -436,13 +513,7 @@ impl Workspace {
         }
         // The Timeline and Rig panels run under the canvas, Aseprite style.
         if kind == PanelKind::Timeline || kind == PanelKind::Rig {
-            let anchor = self
-                .dock
-                .iter_all_tabs()
-                .find(|(_, t)| matches!(t, PanelKind::Document(_)))
-                .or_else(|| self.dock.iter_all_tabs().find(|(_, t)| **t == PanelKind::Home))
-                .map(|(p, _)| NodePath { surface: p.surface, node: p.node });
-            if let Some(np) = anchor {
+            if let Some(np) = self.center_leaf() {
                 // The Rig panel is sized to its content (header, key track, one row).
                 let ratio = if kind == PanelKind::Rig { 0.70 } else { 0.72 };
                 let [_, below] = self.dock[np.surface].split_below(np.node, ratio, vec![kind]);
@@ -538,7 +609,13 @@ impl Workspace {
         self.pin_tools_width();
         let style = crate::ui::theme::dock_style(ui.ctx(), &state.settings.ui.palette());
         let tab_bar_height = style.tab_bar.height;
-        let mut viewer = Viewer { state, tab_rects: Vec::new() };
+        // Only the last tab of the canvas area can leave it empty.
+        let before = (main_center_tabs(&self.dock) == 1).then(|| self.dock.main_surface().clone());
+        let backdrop_alone = self
+            .find(&PanelKind::Backdrop)
+            .is_some_and(|p| self.dock[p.surface][p.node].get_leaf().is_some_and(|l| l.tabs.len() == 1));
+        let mut viewer =
+            Viewer { state, tab_rects: Vec::new(), backdrop_bar: backdrop_alone.then_some(tab_bar_height) };
         DockArea::new(&mut self.dock)
             .id(egui::Id::new("qsketch_dock"))
             .style(style)
@@ -550,6 +627,7 @@ impl Workspace {
             .show_tab_name_on_hover(false)
             .show_inside(ui, &mut viewer);
         let tab_rects = std::mem::take(&mut viewer.tab_rects);
+        self.keep_center(before);
         self.new_doc_on_tab_bar_double_click(ui.ctx(), state, tab_bar_height, &tab_rects);
         // A canvas that was pressed or drawn on wins over the dock's own
         // notion of focus (which only follows clicks on tabs and plain
@@ -649,6 +727,9 @@ struct Viewer<'a> {
     /// Every tab button drawn this frame, so a double-click can tell a tab
     /// from the empty tab-bar space past it.
     tab_rects: Vec<egui::Rect>,
+    /// The tab bar's height while the backdrop has a leaf to itself: it draws
+    /// over the bar, whose one tab stands for nothing.
+    backdrop_bar: Option<f32>,
 }
 
 impl TabViewer for Viewer<'_> {
@@ -743,7 +824,7 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Self::Tab) {
-        if self.state.settings.ui.texture.enabled() && !matches!(tab, PanelKind::Document(_)) {
+        if self.state.settings.ui.texture.enabled() && !matches!(tab, PanelKind::Document(_) | PanelKind::Backdrop) {
             let p = self.state.settings.ui.palette();
             crate::ui::chrome::paint_ui(ui, &p, &self.state.settings.ui.texture);
         }
@@ -771,7 +852,24 @@ impl TabViewer for Viewer<'_> {
             PanelKind::Tileset => panels::tileset::ui(ui, self.state),
             PanelKind::Timeline => panels::timeline::ui(ui, self.state),
             PanelKind::Rig => panels::rig::ui(ui, self.state),
+            PanelKind::Backdrop => {
+                let mut rect = ui.max_rect();
+                rect.min.y -= self.backdrop_bar.unwrap_or(0.0);
+                ui.set_clip_rect(rect);
+                // Above the tab in the hit test too, so nothing can grab it.
+                ui.interact(rect, ui.id().with("backdrop"), egui::Sense::click_and_drag());
+                crate::ui::backdrop::paint(ui, rect, &self.state.settings.ui.palette());
+            }
         }
+    }
+
+    fn tab_style_override(&self, tab: &Self::Tab, global: &egui_dock::TabStyle) -> Option<egui_dock::TabStyle> {
+        (*tab == PanelKind::Backdrop).then(|| {
+            let mut s = global.clone();
+            s.tab_body.inner_margin = egui::Margin::ZERO;
+            s.tab_body.stroke = egui::Stroke::NONE;
+            s
+        })
     }
 
     fn on_tab_button(&mut self, tab: &mut Self::Tab, response: &egui::Response) {
@@ -804,7 +902,7 @@ impl TabViewer for Viewer<'_> {
     fn is_closeable(&self, tab: &Self::Tab) -> bool {
         // Tools shows only a lock glyph; a close button next to it would be
         // too easy to hit. Hide it via Window > Tools instead.
-        !matches!(tab, PanelKind::Home | PanelKind::Tools)
+        !matches!(tab, PanelKind::Backdrop | PanelKind::Tools)
     }
 
     fn on_close(&mut self, tab: &mut Self::Tab) -> OnCloseResponse {
@@ -814,7 +912,7 @@ impl TabViewer for Viewer<'_> {
                 self.state.close_doc_requests.push(*id);
                 OnCloseResponse::Ignore
             }
-            PanelKind::Home => OnCloseResponse::Ignore,
+            PanelKind::Backdrop => OnCloseResponse::Ignore,
             _ => {
                 self.state.remember_closed(crate::state::Closed::Panel(tab.clone()));
                 OnCloseResponse::Close
@@ -822,8 +920,8 @@ impl TabViewer for Viewer<'_> {
         }
     }
 
-    fn allowed_in_windows(&self, _tab: &mut Self::Tab) -> bool {
-        true
+    fn allowed_in_windows(&self, tab: &mut Self::Tab) -> bool {
+        *tab != PanelKind::Backdrop
     }
 
     fn clear_background(&self, tab: &Self::Tab) -> bool {
@@ -836,6 +934,7 @@ impl TabViewer for Viewer<'_> {
             // put the footer behind a second scroll bar.
             PanelKind::Document(_)
             | PanelKind::Home
+            | PanelKind::Backdrop
             | PanelKind::Tools
             | PanelKind::BrushSettings
             | PanelKind::History
@@ -863,6 +962,36 @@ impl TabViewer for Viewer<'_> {
     }
 }
 
+/// A leaf that was never shown (created and closed within one session)
+/// carries a non-finite rect, which serde_json writes as `null` and cannot
+/// read back; the rects are recomputed on the first frame, so any number will
+/// do. The focus is the one thing that really is `null` when there is none.
+fn numbers_for_nulls(json: &str) -> String {
+    let mut json = json.replace(":null", ":0.0");
+    for key in ["focused_node", "focused_surface"] {
+        json = json.replace(&format!("\"{key}\":0.0"), &format!("\"{key}\":null"));
+    }
+    json
+}
+
+/// How many Home and document tabs the main window holds.
+fn main_center_tabs(dock: &DockState<PanelKind>) -> usize {
+    dock.iter_all_tabs().filter(|(p, t)| p.surface.is_main() && t.is_center()).count()
+}
+
+/// Take a Home or document tab out of the layout. The last one in the main
+/// window leaves the backdrop in its place, so the canvas area stays.
+fn take_center_tab(dock: &mut DockState<PanelKind>, path: TabPath) {
+    let empty = dock.iter_all_tabs().any(|(_, t)| *t == PanelKind::Backdrop);
+    if path.surface.is_main() && !empty && main_center_tabs(dock) == 1 {
+        if let Some(tab) = dock[path.surface][path.node].tabs_mut().and_then(|t| t.get_mut(path.tab.0)) {
+            *tab = PanelKind::Backdrop;
+            return;
+        }
+    }
+    dock.remove_tab(path);
+}
+
 /// Drop floating windows that hold no tabs any more. egui_dock's
 /// `retain_tabs` only removes a window surface whose tree has no nodes;
 /// one whose single leaf lost its tabs (a document tab floated on its own,
@@ -888,9 +1017,7 @@ fn strip_documents(dock: &mut DockState<PanelKind>) {
     loop {
         let next = dock.iter_all_tabs().find(|(_, t)| matches!(t, PanelKind::Document(_))).map(|(p, _)| p);
         match next {
-            Some(path) => {
-                dock.remove_tab(path);
-            }
+            Some(path) => take_center_tab(dock, path),
             None => break,
         }
     }
@@ -997,6 +1124,86 @@ mod tests {
         // Nothing else open: Home is all there is.
         ws.remove_document(2, None);
         assert_eq!(active_tab(&mut ws), Some(PanelKind::Home));
+    }
+
+    /// Close Home the way the dock does when its tab's X is clicked.
+    fn close_home(ws: &mut Workspace) {
+        let before = (main_center_tabs(&ws.dock) == 1).then(|| ws.dock.main_surface().clone());
+        let home = ws.dock.find_tab(&PanelKind::Home).unwrap();
+        ws.dock.remove_tab(home);
+        ws.keep_center(before);
+    }
+
+    #[test]
+    fn closing_home_keeps_the_canvas_area_open() {
+        for preset in LayoutPreset::ALL {
+            let mut ws = Workspace::new(preset);
+            let leaves = ws.dock.main_surface().iter().filter(|n| n.is_leaf()).count();
+            let count = |ws: &Workspace| ws.dock.main_surface().iter().filter(|n| n.is_leaf()).count();
+            close_home(&mut ws);
+            assert!(ws.is_panel_open(&PanelKind::Backdrop), "{preset:?}");
+            assert_eq!(count(&ws), leaves, "{preset:?}: no leaf was given away");
+            // It survives a restart, with Home still closed.
+            let mut ws = Workspace::from_json(&ws.to_json().unwrap()).unwrap();
+            assert!(!ws.is_panel_open(&PanelKind::Home) && ws.is_panel_open(&PanelKind::Backdrop));
+            // A document takes the backdrop's place, and leaves it on closing.
+            ws.add_document(1);
+            ws.add_document(2);
+            assert!(!ws.is_panel_open(&PanelKind::Backdrop));
+            assert_eq!(count(&ws), leaves);
+            ws.arrange_documents(&[1, 2], Some(1), Arrange::SideBySide);
+            assert_eq!(count(&ws), leaves + 1, "{preset:?}: side by side in the canvas area");
+            assert!(!ws.is_panel_open(&PanelKind::Backdrop));
+            // Saved with documents open: the canvas area is still there next time.
+            assert!(Workspace::from_json(&ws.to_json().unwrap()).unwrap().is_panel_open(&PanelKind::Backdrop));
+            ws.remove_document(1, None);
+            ws.remove_document(2, None);
+            assert!(ws.is_panel_open(&PanelKind::Backdrop));
+            assert_eq!(count(&ws), leaves);
+            // Window > Home brings Home back into it.
+            ws.show_panel(PanelKind::Home);
+            assert!(ws.is_panel_open(&PanelKind::Home) && !ws.is_panel_open(&PanelKind::Backdrop));
+            assert_eq!(count(&ws), leaves);
+            assert!(tree_is_consistent(ws.dock.main_surface()));
+        }
+    }
+
+    #[test]
+    fn dragging_the_last_document_out_leaves_the_canvas_area() {
+        let mut ws = Workspace::new(LayoutPreset::default());
+        ws.add_document(1);
+        close_home(&mut ws);
+        assert!(!ws.is_panel_open(&PanelKind::Backdrop), "a document is still there");
+        let before = Some(ws.dock.main_surface().clone());
+        let path = ws.dock.find_tab(&PanelKind::Document(1)).unwrap();
+        ws.dock.remove_tab(path);
+        ws.dock.add_window(vec![PanelKind::Document(1)]);
+        ws.keep_center(before);
+        assert!(ws.is_panel_open(&PanelKind::Backdrop));
+        assert_eq!(docs(&ws), [1]);
+        assert!(tree_is_consistent(ws.dock.main_surface()));
+    }
+
+    #[test]
+    fn stepping_through_tabs_takes_in_home_and_wraps() {
+        let mut ws = Workspace::new(LayoutPreset::default());
+        assert_eq!(ws.step_tab(1, None), None, "one tab: nowhere to go");
+        ws.add_document(1);
+        ws.add_document(2);
+        ws.focus_document(1);
+        assert_eq!(ws.step_tab(1, Some(1)), Some(PanelKind::Document(2)));
+        assert_eq!(ws.step_tab(1, Some(2)), Some(PanelKind::Home));
+        assert_eq!(ws.step_tab(1, Some(2)), Some(PanelKind::Document(1)));
+        assert_eq!(ws.step_tab(-1, Some(1)), Some(PanelKind::Home));
+        // The focus on a side panel: from the document in front.
+        ws.focus_document(1);
+        let layers = ws.dock.find_tab(&PanelKind::Layers).unwrap();
+        ws.dock.set_focused_node_and_surface(layers.node_path());
+        assert_eq!(ws.step_tab(1, Some(1)), Some(PanelKind::Document(2)));
+        // Home closed: only the documents.
+        close_home(&mut ws);
+        assert_eq!(ws.step_tab(1, Some(2)), Some(PanelKind::Document(1)));
+        assert_eq!(ws.step_tab(1, Some(1)), Some(PanelKind::Document(2)));
     }
 
     #[test]

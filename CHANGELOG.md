@@ -4,6 +4,19 @@ All notable changes to qSketch are documented in this file.
 
 ## Unreleased
 
+- **Pixel Eraser** (`Shift+E`), a tool of its own beside the Eraser: hard-edged, with a square and a round tip one click apart in the options
+  bar, and its own size and settings.
+- The **Square** tip with anti-aliasing off is exact: an N px one marks N × N pixels and its lines step along the pixel grid, like the round
+  tip's. It used to come out about a tenth smaller than its size.
+- `B` swaps between the Brush and the Pencil, and from any other tool goes back to the one of the two used last.
+- The Pencil and the Pixel Eraser show the exact point the pointer is at, inside the pixels they outline.
+- `Ctrl+PageDown` and `Ctrl+PageUp` step through the open tabs in the order they are shown, Home included (Window ▸ Next Tab / Previous Tab).
+- The **Home** tab can be closed. With nothing open the canvas area stays and shows a star pattern in the theme's colors; Window ▸ Home brings
+  the tab back.
+- The prompt for unsaved changes brings up the file it asks about, names it and its folder, and keeps the picture in view. Afterward the
+  document that was in front comes back.
+- The Layers panel's icons stay on its bottom edge at any size. They could slide out of sight under the status bar.
+- A panel layout saved while no panel had the focus is read back at the next start. It was thrown away for the default one.
 - **`qsketch --mcp`**, a Model Context Protocol server: an agent such as Claude Code makes and edits pixel art, sprite sheets, tiles,
   palettes and layered files with 26 tools, and looks at what it made, without a window. It can also shade a flat shape by where the light falls, write in pixel
   fonts, fill with bricks, noise and dithers, stamp copies, and check a sprite for stray pixels and jagged lines. See "Agents (MCP)" in the README.

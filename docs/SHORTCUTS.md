@@ -206,6 +206,8 @@ selection tool applies it and starts a new selection there.
 | Arrange: Side by Side / Stacked / Grid / All in Tabs (every open document at once) | — |
 | Next Document | `Ctrl+Tab` |
 | Previous Document | `Ctrl+Shift+Tab` |
+| Next Tab (documents and Home, in the order shown) | `Ctrl+PageDown` |
+| Previous Tab | `Ctrl+PageUp` |
 
 ## Filter
 
@@ -248,9 +250,10 @@ be given a shortcut from Preferences ▸ Keyboard Shortcuts.
 | Tile (stamp the Tileset panel's tile; Alt or right-click clears; Ctrl+click picks) | `Shift+T` |
 | Shape (click to add points to a shape layer, drag to move, Alt+click or Delete removes) | `P` |
 | Eyedropper | `I` |
-| Brush | `B` |
+| Brush / Pencil (again: the other one; from another tool: the one used last) | `B` |
 | Pencil | `N` |
 | Eraser | `E` |
+| Pixel Eraser (hard edges, square or round tip) | `Shift+E` |
 | Smudge | — |
 | Clone Stamp | `S` |
 | Paint Bucket | `F` |
@@ -329,6 +332,7 @@ included.
 
 | Command | Default shortcut |
 | --- | --- |
+| Home | — |
 | Tools | — |
 | Layers | `F7` |
 | History | — |

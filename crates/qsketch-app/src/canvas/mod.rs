@@ -774,7 +774,7 @@ fn brush_popup(ui: &mut Ui, state: &mut AppState) {
                             .clamping(egui::SliderClamping::Always),
                     );
                     ui.end_row();
-                    if tool != ToolKind::Pencil {
+                    if !tool.is_pixel_tool() {
                         ui.label("Hardness");
                         pct(ui, &mut b.hardness);
                         ui.end_row();
@@ -782,7 +782,7 @@ fn brush_popup(ui: &mut Ui, state: &mut AppState) {
                     ui.label("Opacity");
                     pct(ui, &mut b.opacity);
                     ui.end_row();
-                    if tool != ToolKind::Pencil {
+                    if !tool.is_pixel_tool() {
                         ui.label("Flow");
                         pct(ui, &mut b.flow);
                         ui.end_row();
@@ -1158,11 +1158,7 @@ fn draw_shift_line_preview(
     tool: ToolKind,
 ) {
     let Some(pos) = hover else { return };
-    if !matches!(
-        tool,
-        ToolKind::Brush | ToolKind::Pencil | ToolKind::Eraser | ToolKind::Smudge | ToolKind::Blur | ToolKind::Clone
-    ) || state.session.is_some()
-    {
+    if !tool.is_paint() || state.session.is_some() {
         return;
     }
     let Some(from) = state.shift_anchor(doc_id) else { return };
@@ -1217,8 +1213,7 @@ fn draw_pixel_cursor(
         return;
     }
     let mode = state.settings.canvas.brush_cursor;
-    let shows_footprint =
-        matches!(tool, ToolKind::Pencil | ToolKind::Eraser) && matches!(mode, BrushCursor::Outline | BrushCursor::Both);
+    let shows_footprint = tool.has_pixel_switch() && matches!(mode, BrushCursor::Outline | BrushCursor::Both);
     if shows_footprint
         || matches!(tool, ToolKind::Hand | ToolKind::Zoom | ToolKind::RotateView | ToolKind::Move | ToolKind::Crop)
         || (tool.uses_brush() && mode == BrushCursor::Hidden)
@@ -1263,7 +1258,10 @@ fn draw_brush_cursor(
     let mut footprint = false;
     let r = brush.size / 2.0 * entry.view.zoom;
     let mut outline = matches!(mode, BrushCursor::Outline | BrushCursor::Both);
-    let mut cross = matches!(mode, BrushCursor::Crosshair | BrushCursor::Both) || r < 3.0;
+    // The pixel tools always mark the exact point: their outline snaps to
+    // whole pixels, so on its own it does not say where in one the pointer is.
+    let precise = tool.is_pixel_tool();
+    let mut cross = precise || matches!(mode, BrushCursor::Crosshair | BrushCursor::Both) || r < 3.0;
     // One outline, along the pixel grid: the pixels this tool would mark with
     // this tip (an image tip's own shape, the plain disc of Smudge and Blur),
     // whatever the view's turn or stretch. A hard-edged dab marks a pixel or
@@ -1289,9 +1287,9 @@ fn draw_brush_cursor(
             if draw_outline_segments(painter, &entry.view, &entry.doc.composite, &cov.outline(level)) {
                 footprint = true;
                 outline = false;
-                // The outlined pixels are the cursor; a crosshair over a
-                // one-pixel box would only hide it.
-                cross = matches!(mode, BrushCursor::Crosshair | BrushCursor::Both);
+                // The outlined pixels are the cursor; for the other brushes a
+                // crosshair over them would only be in the way.
+                cross = precise || matches!(mode, BrushCursor::Crosshair | BrushCursor::Both);
             }
         }
     }
@@ -1363,6 +1361,12 @@ fn draw_brush_cursor(
         ] {
             painter.line_segment([pos + a, pos + b], Stroke::new(3.0, Color32::from_black_alpha(140)));
             painter.line_segment([pos + a, pos + b], Stroke::new(1.0, Color32::WHITE));
+        }
+        // The point itself, once a pixel is big enough that a dot in the gap
+        // does not hide the color about to go there.
+        if precise && entry.view.zoom >= 6.0 {
+            painter.circle_filled(pos, 1.6, Color32::from_black_alpha(140));
+            painter.circle_filled(pos, 0.8, Color32::WHITE);
         }
     }
     footprint

@@ -1,5 +1,6 @@
 //! Shared UI helpers: theme, icon font, small widgets, toasts.
 
+pub mod backdrop;
 pub mod chrome;
 pub mod iconset;
 pub mod menus;

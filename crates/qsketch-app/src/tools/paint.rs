@@ -150,7 +150,7 @@ impl Stabilizer {
 /// How a brush tool lays its dab down (the cursor previews the same one).
 pub(crate) fn mode_for(tool: ToolKind) -> PaintMode {
     match tool {
-        ToolKind::Eraser => PaintMode::Erase,
+        ToolKind::Eraser | ToolKind::PixelEraser => PaintMode::Erase,
         ToolKind::Smudge => PaintMode::Smudge,
         ToolKind::Blur => PaintMode::Blur,
         ToolKind::Clone => PaintMode::Clone,
@@ -163,6 +163,7 @@ fn brush_for(state: &AppState, tool: ToolKind) -> (BrushSettings, PaintMode, Rgb
     match tool {
         ToolKind::Pencil => (state.pencil.clone(), mode, state.fg),
         ToolKind::Eraser => (state.eraser.clone(), mode, state.bg),
+        ToolKind::PixelEraser => (state.pixel_eraser.clone(), mode, state.bg),
         ToolKind::SelectBrush => (state.select_brush.clone(), mode, Rgba8::WHITE),
         ToolKind::Smudge => (state.smudge.clone(), mode, state.fg),
         ToolKind::Blur => (state.blur.clone(), mode, state.fg),
@@ -326,6 +327,7 @@ fn stroke_label(tool: ToolKind) -> &'static str {
     match tool {
         ToolKind::Pencil => "Pencil",
         ToolKind::Eraser => "Eraser",
+        ToolKind::PixelEraser => "Pixel Eraser",
         ToolKind::SelectBrush => "Selection Brush",
         ToolKind::Smudge => "Smudge",
         ToolKind::Blur => "Blur",
@@ -601,11 +603,10 @@ fn finish_and_anchor(state: &mut AppState, doc_id: DocId, tool: ToolKind) {
 
 /// Feed evenly spaced samples along a straight segment.
 pub(super) fn feed_line(state: &mut AppState, doc_id: DocId, a: Pt, b: Pt, pressure: f32) {
-    // A hard round tip walks the pixel grid itself (`StrokeEngine::extend`);
+    // A hard round or square tip walks the pixel grid itself (`StrokeEngine::extend`);
     // fed in half-pixel slices it would round each slice separately and turn
     // a diagonal back into a staircase of corners. Give it the endpoints.
-    let hard = matches!(&state.session, Some(ToolSession::Stroke { engine, .. })
-        if !engine.settings().antialias && engine.settings().is_round());
+    let hard = matches!(&state.session, Some(ToolSession::Stroke { engine, .. }) if engine.settings().walks_pixels());
     if hard {
         feed(state, doc_id, StrokeSample { pos: a, pressure });
         feed(state, doc_id, StrokeSample { pos: b, pressure });
