@@ -2654,6 +2654,7 @@ version = "0.77.0"
 dependencies = [
  "anyhow",
  "data-encoding",
+ "qsketch-3d",
  "qsketch-core",
  "serde_json",
  "tempfile",

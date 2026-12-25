@@ -34,6 +34,8 @@ impl Reply {
 pub struct Session {
     pub doc: Document,
     pub checkpoints: BTreeMap<String, DocState>,
+    /// The 3D model the picture is a texture for.
+    pub(crate) attached: tools::model::Attached,
     /// The files this session read as its document or wrote, and when each was last changed then: those may be written
     /// over, while they stand as they were left.
     files: HashMap<PathBuf, Option<SystemTime>>,
@@ -46,6 +48,7 @@ impl Default for Session {
         Session {
             doc: Document::new(32, 32, None, "Untitled"),
             checkpoints: BTreeMap::new(),
+            attached: Default::default(),
             files: HashMap::new(),
             notes: Vec::new(),
         }

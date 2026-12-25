@@ -32,6 +32,7 @@ use crate::session::{count, letter, letter_index, numbers, wholes, Args, Reply, 
 mod art;
 mod cover;
 mod looks;
+pub(crate) mod model;
 mod scatter;
 pub(crate) mod seamless;
 mod stroke;
@@ -341,6 +342,7 @@ fn new_document(s: &mut Session, a: &Args) -> Result<Reply> {
     state.palette = palette.unwrap_or_default();
     s.doc = Document::from_state(state, "Untitled", None, "New");
     s.checkpoints.clear();
+    model::opened(s);
     Ok(Reply::text(format!(
         "A new document, {w} x {h}, with one layer, {:?}.\n{}\nNext: draw_pixels, draw_shape or fill, then render.",
         s.state().layers[0].name(),
@@ -378,6 +380,7 @@ fn open_document(s: &mut Session, a: &Args) -> Result<Reply> {
         s.touched(&path);
     }
     s.notes.extend(warnings);
+    model::opened(s);
     Ok(Reply::text(format!("Opened {}\n{}", path.display(), scene_text(s))))
 }
 
@@ -2190,7 +2193,8 @@ fn history(s: &mut Session, a: &Args) -> Result<Reply> {
 }
 
 /// What `batch` does not take: what cannot be put back, and what puts back.
-const NOT_IN_BATCH: [&str; 6] = ["batch", "history", "new_document", "open_document", "save_document", "export"];
+const NOT_IN_BATCH: [&str; 7] =
+    ["batch", "history", "new_document", "open_document", "save_document", "export", "model"];
 
 fn batch(s: &mut Session, a: &Args) -> Result<Reply> {
     let bad = || anyhow!("\"calls\" is a list, as [{{\"tool\": \"draw_shape\", \"arguments\": {{...}}}}, ...]");
@@ -2257,6 +2261,12 @@ pub static TOOLS: &[Tool] = &[
             )
         },
         run: open_document,
+    },
+    Tool {
+        name: "model",
+        about: "Attaches the 3D model (.glb) a texture is for, so that where its faces lie on the canvas, and how the paint looks on it, can be seen. Says what it holds, can open its own texture, and lets it go. Not part of the document: no undo step, and it stays when another document is opened.",
+        schema: model::schema_of,
+        run: model::run,
     },
     Tool {
         name: "save_document",
