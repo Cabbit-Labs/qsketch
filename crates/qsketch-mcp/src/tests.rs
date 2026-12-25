@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 use super::*;
 
+mod looks;
 mod scatter;
 mod seamless;
 mod stroke;
@@ -34,6 +35,7 @@ fn print(s: &Session) -> String {
     out += &format!("{} {} {:?}", d.active, d.frame, d.selection.as_ref().map(|m| m.data().to_vec()));
     for l in &d.layers {
         out += &format!("{:?}{:?}", l.props, l.raster.to_rgba());
+        out += &format!("{:?}", l.mask.as_ref().map(|m| m.data().to_vec()));
         for c in &l.cels {
             out += &format!("{:?}{:?}", c.link, c.image.to_rgba());
         }

@@ -31,6 +31,7 @@ use crate::session::{count, letter, letter_index, numbers, wholes, Args, Reply, 
 
 mod art;
 mod cover;
+mod looks;
 mod scatter;
 pub(crate) mod seamless;
 mod stroke;
@@ -2328,6 +2329,23 @@ pub static TOOLS: &[Tool] = &[
             )
         },
         run: arrange_layers,
+    },
+    Tool {
+        name: "mask",
+        about: "A layer's mask hides parts of it and leaves its pixels be: white shows, black hides, gray partly. Makes one, draws on it, shows it, inverts it, turns it off and on, applies it to the pixels, or removes it.",
+        schema: || {
+            schema(
+                json!({
+                    "action": choice("add (in place of any it has), paint (by \"calls\"), show (a picture of the mask), invert, off, on, apply (to the pixels) or remove.", &looks::MASKS),
+                    "layer": layer_prop("Whose mask"),
+                    "from": choice("add: show_all, hide_all, selection, or lightness (white where the source is white, black where black or see-through). Default: the selection when there is one, else show_all.", &looks::FROMS),
+                    "source": layer_prop("add from lightness: the layer whose lightness to take, such as a noise layer (hide it afterwards)"),
+                    "calls": {"description": "paint: drawing calls, as batch takes them, run on the mask in grays: [{\"tool\": \"fill\", \"arguments\": {\"gradient\": {...}}}]. Leave out \"layers\". See-through hides, as black does.", "type": "array", "items": {"type": "object", "properties": {"tool": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["tool"]}},
+                }),
+                &["action"],
+            )
+        },
+        run: looks::mask,
     },
     Tool {
         name: "draw_pixels",

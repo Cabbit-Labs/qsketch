@@ -48,6 +48,8 @@ qSketch is a painting and pixel-art app. This server holds one document in memor
 
 **Repeated parts.** Draw one window, leaf or leg, then `stamp` it: `at` takes a list of places, `flip` makes the other hand, `swap` other colors.
 
+**A mask.** Hide without erasing. `mask` `add` makes one: from the selection, `show_all`, `hide_all`, or another layer's `lightness` (`add_layer` noise, filter it, `mask` `add` with `source` naming it, then hide it). `mask` `paint` draws on it with the drawing tools, in grays: `{"action": "paint", "layer": "rust", "calls": [{"tool": "fill", "arguments": {"gradient": {"from": [0, 0], "to": [0, 63], "colors": ["white", "black"]}}}]}`. `show` looks at it. Black hides.
+
 **Ground, walls, sky.** `fill` with a `pattern`, in a selection or on an `alpha_locked` layer: `noise` for grass and stone, `bricks`, `scatter` for stars, tufts and grit, `dither` between two colors. Patterns meet at the canvas's edges when `size` divides the canvas. A sky: `fill` with a `gradient` whose `style` is `"bayer4"`, which uses only the colors given.
 
 **Words.** `draw_text`: `medium` is 7 pixels tall, `small` 5. `outline` or `shadow` keeps it readable over a picture. Do not draw letters by hand.
