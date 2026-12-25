@@ -7,7 +7,8 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use qsketch_3d::mesh::{embedded_texture, palette_regions, Mesh};
+use qsketch_3d::camera::{model_matrix, mul, Mat4, Orbit};
+use qsketch_3d::mesh::{embedded_texture, palette_regions, texture_look, Mesh};
 
 use super::*;
 
@@ -27,6 +28,8 @@ struct Model {
     texture: Option<(Raster, &'static str)>,
     /// What else the answer has to say about the file.
     remarks: Vec<String>,
+    /// Texels with less alpha than this are not drawn, when the material says so.
+    cutoff: Option<f32>,
 }
 
 struct ModelPart {
@@ -193,7 +196,8 @@ fn load(path: &Path) -> Result<Model> {
                 .into(),
         );
     }
-    Ok(Model { path: path.to_path_buf(), mesh, parts, texture, remarks })
+    let cutoff = texture_look(&bytes).alpha_cutoff;
+    Ok(Model { path: path.to_path_buf(), mesh, parts, texture, remarks, cutoff })
 }
 
 // ---- where the faces lie
@@ -639,4 +643,263 @@ pub(super) fn part_mask(s: &mut Session, a: &Args, by: f32) -> Result<Mask> {
         ));
     }
     Ok(mask)
+}
+
+// ---- the model wearing the picture
+
+/// What is behind the model when `background` says nothing.
+const ROOM: Rgba8 = Rgba8::rgb(0x2c, 0x2e, 0x35);
+/// The most pixels of triangles' boxes a preview goes over: a model can lie over itself only so often.
+const PREVIEW_WORK: u64 = 400_000_000;
+
+/// A triangle's corner as the camera has it.
+#[derive(Clone, Copy)]
+struct Corner {
+    clip: [f32; 4],
+    uv: [f32; 2],
+    normal: [f32; 3],
+}
+
+fn between(a: Corner, b: Corner, t: f32) -> Corner {
+    let mix = |a: f32, b: f32| a + (b - a) * t;
+    Corner {
+        clip: [0, 1, 2, 3].map(|k| mix(a.clip[k], b.clip[k])),
+        uv: [0, 1].map(|k| mix(a.uv[k], b.uv[k])),
+        normal: [0, 1, 2].map(|k| mix(a.normal[k], b.normal[k])),
+    }
+}
+
+/// What of a triangle lies beyond the camera's near plane (up to four corners), so that a close look cuts a model
+/// open rather than turning it inside out.
+fn in_front(corners: [Corner; 3]) -> Vec<Corner> {
+    let mut out = Vec::with_capacity(4);
+    for k in 0..3 {
+        let (a, b) = (corners[k], corners[(k + 1) % 3]);
+        if a.clip[2] >= 0.0 {
+            out.push(a);
+        }
+        if (a.clip[2] >= 0.0) != (b.clip[2] >= 0.0) {
+            out.push(between(a, b, a.clip[2] / (a.clip[2] - b.clip[2])));
+        }
+    }
+    out
+}
+
+fn unit(v: [f32; 3]) -> [f32; 3] {
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if l > 0.0 {
+        v.map(|c| c / l)
+    } else {
+        [0.0, 0.0, 1.0]
+    }
+}
+
+struct Canvas {
+    side: usize,
+    rgba: Vec<u8>,
+    depth: Vec<f32>,
+}
+
+/// The texture as a preview reads it: the nearest texel, repeating.
+struct Skin {
+    w: usize,
+    h: usize,
+    rgba: Vec<u8>,
+    cutoff: f32,
+}
+
+impl Skin {
+    fn at(&self, uv: [f32; 2]) -> Option<[u8; 4]> {
+        let texel = |v: f32, n: usize| ((v.rem_euclid(1.0) * n as f32) as usize).min(n - 1);
+        let k = (texel(uv[1], self.h) * self.w + texel(uv[0], self.w)) * 4;
+        let c = &self.rgba[k..k + 4];
+        (c[3] > 0 && f32::from(c[3]) / 255.0 >= self.cutoff).then(|| [c[0], c[1], c[2], c[3]])
+    }
+}
+
+/// A texel's color lit as the app's Model panel lights it: a key light from above and to the front, and more light
+/// from the sky than from the ground. A see-through part of it shows mid gray.
+fn lit(c: [u8; 4], normal: [f32; 3]) -> [u8; 3] {
+    let key_from = unit([0.45, 0.8, 0.55]);
+    let key = (0..3).map(|k| normal[k] * key_from[k]).sum::<f32>().max(0.0);
+    let light = 0.35 + 0.3 * (0.5 + 0.5 * normal[1]) + 0.65 * key;
+    let alpha = f32::from(c[3]) / 255.0;
+    let gain = light.powf(1.0 / 2.2);
+    [0, 1, 2].map(|k| {
+        let flat = f32::from(c[k]) / 255.0 * alpha + 0.5 * (1.0 - alpha);
+        (flat * gain * 255.0).round().min(255.0) as u8
+    })
+}
+
+impl Canvas {
+    fn triangle(&mut self, corners: [Corner; 3], skin: &Skin, work: &mut u64) {
+        let side = self.side as f32;
+        // (where each corner falls, how deep, and one over its distance, by which the rest goes straight on the screen)
+        let p = corners.map(|c| {
+            let near = 1.0 / c.clip[3];
+            [(c.clip[0] * near + 1.0) / 2.0 * side, (1.0 - c.clip[1] * near) / 2.0 * side, c.clip[2] * near, near]
+        });
+        let area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[1][1] - p[0][1]) * (p[2][0] - p[0][0]);
+        if area == 0.0 || !area.is_finite() {
+            return;
+        }
+        // (seen from behind, a thin surface is lit as if it faced the camera; y goes down here)
+        let facing = if area < 0.0 { 1.0 } else { -1.0 };
+        let span = |a: usize| {
+            let low = p.iter().map(|p| p[a]).fold(f32::INFINITY, f32::min);
+            let high = p.iter().map(|p| p[a]).fold(f32::NEG_INFINITY, f32::max);
+            (low - 0.5).ceil().max(0.0) as usize..(high - 0.5).floor().min(side - 1.0) as i64 as usize + 1
+        };
+        let off = |a: usize| p.iter().all(|p| p[a] < 0.0) || p.iter().all(|p| p[a] > side);
+        if off(0) || off(1) {
+            return;
+        }
+        let (xs, ys) = (span(0), span(1));
+        *work += (xs.len() * ys.len()) as u64;
+        for y in ys {
+            for x in xs.clone() {
+                let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let share =
+                    |a: [f32; 4], b: [f32; 4]| ((b[0] - a[0]) * (cy - a[1]) - (b[1] - a[1]) * (cx - a[0])) / area;
+                let b = [share(p[1], p[2]), share(p[2], p[0]), share(p[0], p[1])];
+                if b.iter().any(|&b| b < -1e-5) {
+                    continue;
+                }
+                let sum = |f: &dyn Fn(usize) -> f32| b[0] * f(0) + b[1] * f(1) + b[2] * f(2);
+                let at = y * self.side + x;
+                let depth = sum(&|k| p[k][2]);
+                if depth >= self.depth[at] {
+                    continue;
+                }
+                let near = sum(&|k| p[k][3]);
+                let spread = |f: &dyn Fn(usize) -> f32| sum(&|k| f(k) * p[k][3]) / near;
+                let uv = [0, 1].map(|a| spread(&|k| corners[k].uv[a]));
+                let Some(texel) = skin.at(uv) else { continue };
+                let normal = unit([0, 1, 2].map(|a| spread(&|k| corners[k].normal[a]) * facing));
+                let [r, g, bl] = lit(texel, normal);
+                self.depth[at] = depth;
+                self.rgba[at * 4..at * 4 + 4].copy_from_slice(&[r, g, bl, 255]);
+            }
+        }
+    }
+}
+
+/// The faces flagged in `which` wearing `texture`, `side` pixels square, see-through where there is no model.
+fn drawn(m: &Model, which: &[bool], skin: &Skin, side: usize, orbit: Orbit) -> Result<Raster> {
+    let hidden: Vec<bool> = which.iter().map(|&w| !w).collect();
+    let (center, radius) = m.mesh.bounds_without(&hidden);
+    let matrix: Mat4 = mul(&orbit.view_proj(1.0), &model_matrix(center, radius, 0));
+    let corners: Vec<Corner> = m
+        .mesh
+        .vertices
+        .iter()
+        .map(|v| {
+            let p = v.position;
+            let clip =
+                [0, 1, 2, 3].map(|r| matrix[r] * p[0] + matrix[4 + r] * p[1] + matrix[8 + r] * p[2] + matrix[12 + r]);
+            Corner { clip, uv: v.uv, normal: v.normal }
+        })
+        .collect();
+    let mut canvas = Canvas { side, rgba: vec![0; side * side * 4], depth: vec![f32::INFINITY; side * side] };
+    let mut work = 0;
+    for (t, tri) in m.mesh.indices.chunks_exact(3).enumerate() {
+        if !which[t] {
+            continue;
+        }
+        let cut = in_front([0, 1, 2].map(|k| corners[tri[k] as usize]));
+        for k in 1..cut.len().saturating_sub(1) {
+            canvas.triangle([cut[0], cut[k], cut[k + 1]], skin, &mut work);
+        }
+        if work > PREVIEW_WORK {
+            bail!(
+                "the model lies over itself too many times to draw: \"part\" shows some of it, or a smaller \"size\""
+            );
+        }
+    }
+    Ok(Raster::from_rgba(side as u32, side as u32, &canvas.rgba))
+}
+
+/// What only the preview takes, and what it does not.
+const PREVIEW_ONLY: [&str; 4] = ["yaw", "pitch", "magnify", "part"];
+const CANVAS_ONLY: [&str; 7] = ["zoom", "region", "grid", "tiled", "onion", "selection", "uv"];
+
+/// Whether `render` was asked for the model rather than the canvas, refusing what goes with the other.
+pub(super) fn wants_preview(a: &Args) -> Result<bool> {
+    let model = a.word("view", &["canvas", "model"])? == "model";
+    let asked = |key: &&str| !matches!(a.get(key), None | Some(Value::Bool(false)));
+    if model {
+        if let Some(key) = CANVAS_ONLY.iter().find(|k| asked(k)) {
+            let instead =
+                if *key == "zoom" { " (\"magnify\" comes closer, \"size\" makes a larger picture)" } else { "" };
+            bail!("{key:?} is for the canvas, not the model: leave it out{instead}");
+        }
+    } else if let Some(key) = PREVIEW_ONLY.iter().find(|k| asked(k)) {
+        bail!("{key:?} goes with \"view\": \"model\"");
+    }
+    Ok(model)
+}
+
+/// The `render` of the model wearing frame `which` of `d`.
+pub(super) fn preview(s: &mut Session, a: &Args, d: &DocState, which: &[usize]) -> Result<Reply> {
+    let [frame] = which else { bail!("the model wears one frame at a time: name one \"frame\"") };
+    let yaw = a.num("yaw")?.unwrap_or(35.0);
+    let pitch = a.num("pitch")?.unwrap_or(25.0);
+    let magnify = a.num("magnify")?.unwrap_or(1.0);
+    if !(-90.0..=90.0).contains(&pitch) {
+        bail!("\"pitch\" is from -90 (from below) to 90 (from above), not {pitch}");
+    }
+    if !(0.2..=20.0).contains(&magnify) {
+        bail!("\"magnify\" is from 0.2 to 20, not {magnify}");
+    }
+    let side = a.whole("size", 64, PICTURE_MOST)?.unwrap_or(768);
+    let backdrop = match a.str("background")? {
+        None => Backdrop::Flat(ROOM),
+        Some("checker") => Backdrop::Checker,
+        Some(_) => match a.color(s, "background")? {
+            Some(c) if c.a > 0 => Backdrop::Flat(c.with_alpha(255)),
+            _ => Backdrop::Checker,
+        },
+    };
+    let look = a.word("look", &["color", "silhouette", "gray"])?;
+    let mut flat = qsketch_core::anim::render_frame(d, *frame);
+    if look != "color" {
+        art::plain(&mut flat, look == "silhouette");
+    }
+
+    let m = attached(s)?;
+    let (faces, shown) = match a.get("part") {
+        Some(names) => {
+            let parts = m.pick(names)?;
+            let said = list_said(parts.iter().take(20).map(|&i| format!("{:?}", m.parts[i].name)));
+            (m.triangles_of(parts), format!(", only {said}"))
+        }
+        None => {
+            let hidden = m.parts.iter().filter(|p| !p.shown).count();
+            let said = if hidden > 0 {
+                format!(", without the {} the file does not show (\"part\" shows any)", count(hidden, "part"))
+            } else {
+                String::new()
+            };
+            (m.shown_triangles(), said)
+        }
+    };
+    let skin = Skin {
+        w: flat.width() as usize,
+        h: flat.height() as usize,
+        rgba: flat.to_rgba(),
+        cutoff: m.cutoff.unwrap_or(0.0),
+    };
+    let orbit = Orbit {
+        yaw: (yaw.rem_euclid(360.0) as f32).to_radians(),
+        pitch: (pitch as f32).to_radians(),
+        zoom: (1.0 / magnify) as f32,
+        pan: [0.0; 2],
+    };
+    let model = drawn(m, &faces, &skin, side as usize, orbit)?;
+    let mut sheet = Sheet::new(side, side);
+    sheet.picture(&model, 0, 0, Zoom::Up(1), backdrop);
+    let magnified = if magnify == 1.0 { String::new() } else { format!(", {magnify} times closer") };
+    let text =
+        format!("The model wearing the picture, from yaw {yaw}, pitch {pitch}{magnified}, {side} x {side}{shown}");
+    Ok(Reply { text, images: vec![sheet.png()?], step: None })
 }

@@ -1959,6 +1959,9 @@ fn render(s: &mut Session, a: &Args) -> Result<Reply> {
         s.notes.clear();
     }
     let which = frames_arg(s, a)?;
+    if model::wants_preview(a)? {
+        return model::preview(s, a, &d, &which);
+    }
     let region = match rect_arg(a, "region")? {
         Some(r) => r.intersect(&d.rect()),
         None => d.rect(),
@@ -2683,7 +2686,7 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "render",
-        about: "Answers with a picture of the document to look at, enlarged by whole pixels, over a checkerboard where it is see-through. \"grid\" draws the pixel grid with coordinates along the edges. Look often.",
+        about: "Answers with a picture of the document to look at, enlarged by whole pixels, over a checkerboard where it is see-through. \"grid\" draws the pixel grid with coordinates along the edges. For a model's texture, \"uv\" draws its faces over the picture and \"view\": \"model\" shows it worn. Look often.",
         schema: || {
             schema(
                 json!({
@@ -2699,6 +2702,11 @@ pub static TOOLS: &[Tool] = &[
                     "onion": yes("Show the frame before (red) and after (blue) faintly behind this one, to see what moves."),
                     "selection": yes("Show the selection's edge as a dashed line."),
                     "uv": {"description": "Draw the edges of the attached model's faces over the picture, where they lie on the texture (model attaches one): true for the parts it shows, or a part's name or a list of them (* stands for anything).", "anyOf": [{"type": "boolean"}, {"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
+                    "view": choice("canvas (the default); model: the attached model wearing the picture, all visible layers, lit. It takes yaw, pitch, magnify, part, size, frame, layer, look and background.", &["canvas", "model"]),
+                    "yaw": number("view model: degrees round the model. 0 looks at its front (+Z), 90 from +X, 180 from behind. Default 35."),
+                    "pitch": number("view model: degrees above the horizon, -90 to 90. Default 25."),
+                    "magnify": number("view model: how much closer than the view that holds it all, 0.2 to 20. Default 1."),
+                    "part": json!({"description": "view model: show only these parts, by name or a list of names (* stands for anything), and frame them. Default: those the file shows.", "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]}),
                 }),
                 &[],
             )
