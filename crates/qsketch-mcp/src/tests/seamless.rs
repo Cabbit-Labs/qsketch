@@ -98,3 +98,57 @@ fn wrap_is_refused_where_it_means_nothing() {
     }
     assert!(err(&mut s, "apply_filter", json!({"filter": "box_blur", "wrap": "yes"})).contains("true or false"));
 }
+
+#[test]
+fn a_mended_seam_meets() {
+    let mut s = start(32, 24);
+    ok(&mut s, "fill", json!({"color": "#406080"}));
+    ok(&mut s, "draw_shape", json!({"shape": "rect", "rect": [0, 0, 16, 12], "fill": "#e0c0a0"}));
+    ok(&mut s, "draw_pixels", json!({"pixels": [[0, 5]], "color": "transparent"}));
+    let call = json!({"filter": "mend_seam", "settings": {"width": 6}});
+    ok(&mut s, "apply_filter", call);
+    for y in 0..24 {
+        if y != 5 && y != 18 {
+            assert_eq!(px(&s, "Layer 1", 0, y), px(&s, "Layer 1", 31, y), "row {y}");
+        }
+    }
+    for x in 1..31 {
+        assert_eq!(px(&s, "Layer 1", x, 0), px(&s, "Layer 1", x, 23), "column {x}");
+    }
+    // the hole stays, and its mirror takes nothing from it
+    assert_eq!(px(&s, "Layer 1", 0, 5).a, 0);
+    assert_eq!(px(&s, "Layer 1", 31, 5), Rgba8::rgb(0x40, 0x60, 0x80));
+    // past the width nothing changed
+    assert_eq!(px(&s, "Layer 1", 8, 8), Rgba8::rgb(0xe0, 0xc0, 0xa0));
+}
+
+#[test]
+fn a_seam_is_mended_within_the_selections_box() {
+    let mut s = start(32, 24);
+    ok(&mut s, "fill", json!({"color": "a"}));
+    ok(&mut s, "draw_shape", json!({"shape": "rect", "rect": [4, 4, 5, 10], "fill": "b"}));
+    ok(&mut s, "select", json!({"what": "rect", "rect": [4, 4, 16, 10]}));
+    let before = shown(&s);
+    let said = ok(&mut s, "apply_filter", json!({"filter": "mend_seam", "settings": {"direction": "across"}})).text;
+    assert!(!said.contains("Note"), "{said}");
+    for y in 4..14 {
+        assert_eq!(px(&s, "Layer 1", 4, y), px(&s, "Layer 1", 19, y));
+    }
+    assert_eq!(px(&s, "Layer 1", 4, 4), Rgba8::rgb(128, 0, 0));
+    for (k, (a, b)) in before.chunks(4).zip(shown(&s).chunks(4)).enumerate() {
+        let (x, y) = (k % 32, k / 32);
+        assert!(((4..20).contains(&x) && (4..14).contains(&y)) || a == b, "({x}, {y}) is outside the box");
+    }
+    let said = ok(&mut s, "apply_filter", json!({"filter": "mend_seam", "settings": {"width": 100}})).text;
+    assert!(said.contains("so it was 5"), "{said}");
+
+    assert!(err(&mut s, "apply_filter", json!({"filter": "mend_seam", "wrap": true})).contains("leave out"));
+    let wrong =
+        |s: &mut Session, settings: Value| err(s, "apply_filter", json!({"filter": "mend_seam", "settings": settings}));
+    assert!(wrong(&mut s, json!({"direction": "sideways"})).contains("across"));
+    assert!(wrong(&mut s, json!({"wide": 4})).contains("width"));
+    assert!(wrong(&mut s, json!({"width": 0})).contains("1 to 4096"));
+    ok(&mut s, "select", json!({"what": "rect", "rect": [3, 0, 1, 24]}));
+    assert!(wrong(&mut s, json!({})).contains("at least 2"));
+    ok(&mut s, "apply_filter", json!({"filter": "mend_seam", "settings": {"direction": "down"}}));
+}

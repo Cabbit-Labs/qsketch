@@ -1,5 +1,5 @@
 //! Seamless textures: filters that read on past each edge of the canvas with the opposite side, so that a picture that
-//! tiles still tiles when they are done.
+//! tiles still tiles when they are done, and `mend_seam`, which makes the opposite sides of one meet.
 
 use qsketch_core::Filter as F;
 
@@ -10,6 +10,7 @@ use super::*;
 pub(super) fn reach(id: &str, chosen: &Chosen) -> Result<i32> {
     let f = match chosen {
         Chosen::PixelOutline { .. } => return Ok(1),
+        Chosen::MendSeam(_) => bail!("{MEND_SEAM} works on the two sides of the seam itself: leave out \"wrap\""),
         Chosen::Core(f) => f,
     };
     let why = match f {
@@ -97,4 +98,91 @@ pub(super) fn wrapped<T>(d: &mut DocState, i: usize, pad: i32, f: impl FnOnce(&m
     }
     to.prune_empty_tiles();
     out
+}
+
+// ---- mending a seam
+
+pub(crate) const MEND_SEAM: &str = "mend_seam";
+
+pub(crate) const MEND_GUIDE: &str = "- **mend_seam**: makes opposite sides of the canvas, or of the selection's box, meet: within \"width\" of each, the picture fades into the mirror image of the other side, half and half at the very edge, so that the two edge pixels come out alike. A see-through pixel is left alone and nothing of it is mixed into its mirror. direction both (across: the left and right sides meet; down: the top and bottom; both), width 32 (1 to 4096; at most half the box is used).\n";
+
+/// What `mend_seam` is asked to do.
+pub(crate) struct Mend {
+    across: bool,
+    down: bool,
+    wide: i32,
+    /// The selection's box, or the canvas.
+    area: IRect,
+}
+
+pub(crate) fn choose_mend(s: &mut Session, settings: &serde_json::Map<String, Value>) -> Result<Mend> {
+    let known = ["direction", "width"];
+    if let Some(k) = settings.keys().find(|k| !known.contains(&k.as_str())) {
+        bail!("there is no setting {k:?}{}", crate::session::meant(k, &known));
+    }
+    let a = Args { map: settings, tool: MEND_SEAM };
+    let direction = a.word("direction", &["both", "across", "down"])?;
+    let asked = a.whole("width", 1, 4096)?;
+    let d = s.state();
+    let area = d.selection.as_ref().map_or(d.rect(), |m| m.bounds().intersect(&d.rect()));
+    let (across, down) = (direction != "down", direction != "across");
+    let mut wide = asked.unwrap_or(32) as i32;
+    for (on, side, way) in [(across, area.w, "across"), (down, area.h, "down")] {
+        if on && side < 2 {
+            let what = if d.selection.is_some() { "the selection" } else { "the canvas" };
+            bail!("{MEND_SEAM} {way} needs at least 2 pixels that way, and {what} is {side}: change \"direction\"");
+        }
+        if on {
+            wide = wide.min(side / 2);
+        }
+    }
+    if asked.is_some_and(|w| w as i32 > wide) {
+        s.notes.push(format!("\"width\" is at most half the side it works along, so it was {wide}"));
+    }
+    Ok(Mend { across, down, wide, area })
+}
+
+/// Fades each side of the area into the other's mirror image: across first, then down, which keeps the sides alike.
+pub(super) fn mend(d: &mut DocState, i: usize, m: &Mend) {
+    let selection = d.selection.clone();
+    let layer = &mut d.layers[i];
+    let locked = layer.props.alpha_locked;
+    let r = &mut layer.raster;
+    let b = m.area;
+    // (the lines along which pixels mirror each other: how many, how long, and where the `k`th of line `n` is)
+    for (on, lines, long, down) in [(m.across, b.h, b.w, false), (m.down, b.w, b.h, true)] {
+        if !on {
+            continue;
+        }
+        let at = |n: i32, k: i32| if down { (b.x + n, b.y + k) } else { (b.x + k, b.y + n) };
+        for n in 0..lines {
+            for k in 0..m.wide {
+                let (one, two) = (at(n, k), at(n, long - 1 - k));
+                let (p, q) = (r.get_pixel(one.0, one.1), r.get_pixel(two.0, two.1));
+                if p.a == 0 || q.a == 0 {
+                    continue;
+                }
+                let t = 1.0 - k as f32 / m.wide as f32;
+                let share = 0.5 * t * t * (3.0 - 2.0 * t);
+                for ((x, y), own, other) in [(one, p, q), (two, q, p)] {
+                    let cover = selection.as_ref().map_or(1.0, |s| s.coverage(x, y));
+                    if cover > 0.0 {
+                        let mut new = mixed(own, other, share * cover);
+                        if locked {
+                            new.a = own.a;
+                        }
+                        r.set_pixel(x, y, new);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `a` with `t` of `b` in place of it, each color counting for as much as it is there.
+fn mixed(a: Rgba8, b: Rgba8, t: f32) -> Rgba8 {
+    let (p, q) = (a.a as f32 * (1.0 - t), b.a as f32 * t);
+    let alpha = p + q;
+    let part = |x: u8, y: u8| ((x as f32 * p + y as f32 * q) / alpha).round() as u8;
+    Rgba8::new(part(a.r, b.r), part(a.g, b.g), part(a.b, b.b), alpha.round() as u8)
 }

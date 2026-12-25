@@ -7,6 +7,7 @@ use qsketch_core::{Filter, Mask, Raster, Rgba8};
 use serde_json::{json, Map, Value};
 
 use crate::session::{meant, Session};
+use crate::tools::seamless::{self, Mend};
 
 /// A setting's name, its least and its most.
 type Limits = &'static [(&'static str, f64, f64)];
@@ -98,12 +99,13 @@ fn catalogue() -> Vec<(Filter, Limits)> {
 pub enum Chosen {
     Core(Filter),
     PixelOutline { color: Rgba8, corners: bool, inside: bool, selective: bool },
+    MendSeam(Mend),
 }
 
 pub const PIXEL_OUTLINE: &str = "pixel_outline";
 
 pub fn ids() -> Vec<&'static str> {
-    std::iter::once(PIXEL_OUTLINE).chain(catalogue().iter().map(|(f, _)| f.id())).collect()
+    [PIXEL_OUTLINE, seamless::MEND_SEAM].into_iter().chain(catalogue().iter().map(|(f, _)| f.id())).collect()
 }
 
 /// A filter's settings as JSON: what is inside `{"GaussianBlur": {...}}`; null for one that has none.
@@ -187,6 +189,9 @@ pub fn choose(s: &mut Session, id: &str, settings: &Map<String, Value>) -> Resul
         let color = serde_json::from_value(set["color"].clone())?;
         return Ok(Chosen::PixelOutline { color, corners: on("corners"), inside: on("inside"), selective });
     }
+    if id == seamless::MEND_SEAM {
+        return Ok(Chosen::MendSeam(seamless::choose_mend(s, settings)?));
+    }
     let Some((mut start, limits)) = catalogue().into_iter().find(|(f, _)| f.id() == id) else {
         bail!("no filter is called {id:?}{}", meant(id, &ids()));
     };
@@ -250,6 +255,7 @@ pub fn guide() -> String {
         "## Filters\n\n`apply_filter` with `filter` one of these and `settings` any of its settings (the value shown is where it starts).\n\n\
          - **pixel_outline**: a hard line one pixel wide round what the layer shows, for pixel art. color #000000, corners false (true: fills the diagonal steps too), inside false (true: recolors the outermost pixels), selective false (true: each pixel a darker shade of what it borders, the palette's nearest when it has one, in place of one color).\n",
     );
+    out += seamless::MEND_GUIDE;
     for (f, limits) in catalogue() {
         let settings = match settings_of(&f) {
             Ok((_, Value::Object(m))) if f.id() == "palettize" => {

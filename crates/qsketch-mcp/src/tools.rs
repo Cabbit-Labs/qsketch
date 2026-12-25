@@ -32,7 +32,7 @@ use crate::session::{count, letter, letter_index, numbers, wholes, Args, Reply, 
 mod art;
 mod cover;
 mod scatter;
-mod seamless;
+pub(crate) mod seamless;
 mod stroke;
 
 pub struct Tool {
@@ -1763,6 +1763,7 @@ fn run_filter(d: &mut DocState, i: usize, chosen: &Chosen) -> bool {
             }
             return cut;
         }
+        Chosen::MendSeam(m) => seamless::mend(d, i, m),
     }
     false
 }
@@ -2575,7 +2576,7 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "apply_filter",
-        about: "Runs a filter on layers (the selected pixels, when some are): pixel_outline, replace_color, palettize (snap to the palette, with dither), hue_saturation, brightness_contrast, gradient_map, gaussian_blur, add_noise, offset and some fifty more; \"wrap\": true keeps a seamless texture seamless. guide with topic \"filters\" lists each with its settings.",
+        about: "Runs a filter on layers (the selected pixels, when some are): pixel_outline, replace_color, palettize (snap to the palette, with dither), hue_saturation, brightness_contrast, gradient_map, gaussian_blur, add_noise, offset and some fifty more. For seamless textures: \"wrap\": true keeps a blur or sharpen from making a seam, and mend_seam makes opposite sides meet. guide with topic \"filters\" lists each with its settings.",
         schema: || {
             schema(
                 json!({
