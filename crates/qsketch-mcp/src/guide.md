@@ -32,6 +32,10 @@ qSketch is a painting and pixel-art app. This server holds one document in memor
 
 **A tail, hair, a horn, a blade.** `draw_shape` `curve` through 3 to 5 points, with `width` 4 and `end_width` 1.
 
+**Painted strokes** (a texture, concept art). `stroke` paints with the app's brushes: `points` for one path, `strokes` for dozens at once (scratches, fur, grain), `taper: [0, 0.6]` for tails, `brush` "Soft Round" for shading, "Chalk", "Charcoal", "Dry Bristle" or "Spatter" for grain. Put them on a `clipped` layer to stay inside a shape, and set the layer's `opacity` or `blend` for a glaze. The same `seed` paints the same picture again.
+
+**Soft shapes.** `draw_shape` with `smooth: true` is anti-aliased and takes fractions, so there is no need to draw large and shrink: `width: 0.6` is a fine faint line, a `curve` with `end_width: 0.3` ends in a point. `apply_filter` `gaussian_blur` on their layer softens them further. Leave `smooth` off for pixel art.
+
 **An outline.** `apply_filter` `pixel_outline`: one hard pixel round what the layer shows. `selective: true` makes each of its pixels a darker shade of what it borders, softer than one dark line. `inside: true` recolors the outermost pixels, when there is no room outside. The filter called `outline` is a soft one, for painted art.
 
 **A palette swap** (a red knight made blue). `set_palette` with `set: {"b": "#3b5dc9"}` and `recolor: true` changes every pixel of that color on every layer and frame. For one layer: `apply_filter` `replace_color`.

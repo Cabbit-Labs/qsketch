@@ -32,6 +32,7 @@ use crate::session::{count, letter, letter_index, numbers, wholes, Args, Reply, 
 mod art;
 #[allow(dead_code)] // (until the tools that use it are in)
 mod cover;
+mod stroke;
 
 pub struct Tool {
     pub name: &'static str,
@@ -1059,10 +1060,13 @@ fn draw_shape(s: &mut Session, a: &Args) -> Result<Reply> {
     a.need("shape")?;
     let kind = a.word("shape", &SHAPES)?;
     let (line, fill) = (a.color(s, "line")?, a.color(s, "fill")?);
-    let width = a.whole("width", 1, 1024)?.unwrap_or(1);
+    // (a smooth shape takes fractions, which `stroke::draw_smooth` reads for itself)
+    let smooth = a.on("smooth")?;
+    let thick = |key| if smooth { Ok(None) } else { a.whole(key, 1, 1024) };
+    let width = thick("width")?.unwrap_or(1);
     let (w, h) = (s.state().width, s.state().height);
-    let end = a.whole("end_width", 1, 1024)?;
-    if end.is_some() && kind != "curve" {
+    let end = thick("end_width")?;
+    if (end.is_some() || smooth && a.get("end_width").is_some()) && kind != "curve" {
         bail!("\"end_width\" is for a curve: a {kind} is as thick all along");
     }
     let open = matches!(kind, "line" | "polyline" | "curve");
@@ -1074,6 +1078,9 @@ fn draw_shape(s: &mut Session, a: &Args) -> Result<Reply> {
             "give it a color: \"line\" for the line{}",
             if open { "" } else { " round it, \"fill\" for the inside, or both" }
         );
+    }
+    if smooth {
+        return stroke::draw_smooth(s, a, kind, fill, line);
     }
     // what is covered inside, and by the line
     let (inside, edge) = if matches!(kind, "rect" | "ellipse") {
@@ -2328,9 +2335,9 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "draw_shape",
-        about: "Draws a line, a polyline, a smooth curve, a polygon, a rectangle or an ellipse in whole pixels with hard edges: \"line\" is the color of the line (round it), \"fill\" of the inside.",
+        about: "Draws a line, a polyline, a smooth curve, a polygon, a rectangle or an ellipse: \"line\" is the color of the line (round it), \"fill\" of the inside. In whole pixels with hard edges (pixel art), or with \"smooth\" anti-aliased, at fractions of a pixel (textures, painted art). For brush work (soft, textured, fading paint) use stroke.",
         schema: || {
-            schema(
+            stroke::draw_shape_schema(
                 json!({
                     "shape": choice("What to draw.", &SHAPES),
                     "points": points_prop("line (two), polyline, curve (smooth through them all), polygon: the pixels it goes through, as [[x, y], ...], both ends drawn"),
@@ -2343,10 +2350,15 @@ pub static TOOLS: &[Tool] = &[
                     "layers": layers_prop("Where to draw"),
                     "frame": frame_prop("Which frames"),
                 }),
-                &["shape"],
             )
         },
         run: draw_shape,
+    },
+    Tool {
+        name: "stroke",
+        about: "Paints with the app's own brushes along a path, or many paths at once: soft, textured, tapering or scattered paint, or erasing, smudging and blurring, anti-aliased and at fractions of a pixel. For textures and painted art; for exact pixel art use draw_pixels and draw_shape, and draw_shape with \"smooth\" for soft edged solid shapes.",
+        schema: stroke::stroke_schema,
+        run: stroke::stroke,
     },
     Tool {
         name: "fill",

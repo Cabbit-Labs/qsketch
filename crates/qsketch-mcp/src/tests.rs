@@ -7,6 +7,8 @@ use serde_json::{json, Value};
 
 use super::*;
 
+mod stroke;
+
 fn ok(s: &mut Session, name: &str, arguments: Value) -> Reply {
     s.call(name, &arguments).unwrap_or_else(|e| panic!("{name}: {e:#}"))
 }
