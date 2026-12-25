@@ -148,3 +148,39 @@ fn a_broken_model_is_refused_in_words() {
     assert!(err(&mut s, "model", json!({"path": path, "open_texture": true})).contains("no texture"));
     assert!(err(&mut s, "batch", json!({"calls": [{"tool": "model", "arguments": {"path": path}}]})).contains("batch"));
 }
+
+/// Whether the picture's pixel is one of the light lines.
+fn lit(r: &Raster, x: i32, y: i32) -> bool {
+    let c = r.get_pixel(x, y);
+    c.r > 200 && c.g > 200 && c.b > 200
+}
+
+#[test]
+fn render_draws_the_faces_edges_where_their_uvs_say() {
+    // one face from a quarter to three quarters of the canvas, and one in the next repeat of the texture
+    let middle = (facing(0.0, 0.0), uv_rect(0.25, 0.25, 0.75, 0.75));
+    let beyond = (facing(3.0, 0.0), uv_rect(1.0, 0.0, 1.25, 0.25));
+    let (_dir, path) = written(&glb(&[("Middle", &[middle]), ("Beyond", &[beyond])], None));
+    let mut s = start(16, 16);
+    ok(&mut s, "fill", json!({"at": [0, 0], "color": "#000000"}));
+    assert!(err(&mut s, "render", json!({"uv": true})).contains("no model"));
+    ok(&mut s, "model", json!({"path": path}));
+
+    let r = picture(&ok(&mut s, "render", json!({"uv": "Middle", "zoom": 8})));
+    for (x, y) in [(32, 32), (32, 64), (96, 64), (64, 32), (64, 96), (64, 64)] {
+        assert!(lit(&r, x, y), "a line at {x}, {y}");
+    }
+    for (x, y) in [(16, 64), (64, 48), (112, 112), (4, 4)] {
+        assert!(!lit(&r, x, y), "none at {x}, {y}");
+    }
+    // the face past the edge lies on the top left corner, and only when it is asked for
+    assert!(!lit(&r, 0, 16));
+    let reply = ok(&mut s, "render", json!({"uv": true, "zoom": 8}));
+    assert!(reply.text.contains("repeating"), "{}", reply.text);
+    assert!(lit(&picture(&reply), 0, 16) && lit(&picture(&reply), 32, 16));
+
+    // a region shows its own part of them
+    let r = picture(&ok(&mut s, "render", json!({"uv": "Mid*", "zoom": 8, "region": [4, 4, 8, 8]})));
+    assert!(lit(&r, 0, 20) && lit(&r, 20, 0) && lit(&r, 63, 20) && lit(&r, 20, 63) && !lit(&r, 20, 40));
+    assert!(err(&mut s, "render", json!({"uv": "Nose"})).contains("\"Middle\""));
+}

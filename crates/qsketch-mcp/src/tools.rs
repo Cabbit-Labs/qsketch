@@ -2013,6 +2013,10 @@ fn render(s: &mut Session, a: &Args) -> Result<Reply> {
             "that would be a picture of {pw} x {ph}, and {PICTURE_MOST} is the most: a smaller \"zoom\" or a \"region\" fits"
         );
     }
+    let uv = model::uv_lines(s, a, region, (d.width, d.height), zoom)?;
+    if uv.is_some() && tiled {
+        bail!("\"uv\" goes on one picture of the canvas: leave out \"tiled\"");
+    }
     let mut sheet = Sheet::new(pw, ph);
     for (k, &f) in which.iter().enumerate() {
         let (x, y) = (k as u32 % across * cw, k as u32 / across * ch);
@@ -2038,10 +2042,13 @@ fn render(s: &mut Session, a: &Args) -> Result<Reply> {
         if several {
             sheet.number(f as u32 + 1, left as i32, y as i32 + 3);
         }
+        if let (Zoom::Up(z), Some(every)) = (zoom, grid) {
+            sheet.grid(region, left, top, z, every);
+        }
+        if let Some((lines, _)) = &uv {
+            sheet.picture(lines, left, top, Zoom::Up(1), Backdrop::Flat(Rgba8::TRANSPARENT));
+        }
         if let Zoom::Up(z) = zoom {
-            if let Some(every) = grid {
-                sheet.grid(region, left, top, z, every);
-            }
             if let Some(m) = d.selection.as_ref().filter(|_| a.on("selection").unwrap_or(false)) {
                 sheet.selection(m, region, left, top, z);
             }
@@ -2060,6 +2067,9 @@ fn render(s: &mut Session, a: &Args) -> Result<Reply> {
         (Some(_), Zoom::Down(_)) => s.notes.push("too small for a grid: \"region\" looks closer".into()),
         (Some(n), _) => said += &format!(", a line every {}, numbered along the edges", count(n as usize, "pixel")),
         _ => {}
+    }
+    if let Some((_, about)) = &uv {
+        said += about;
     }
     Ok(Reply { text: said, images: vec![sheet.png()?], step: None })
 }
@@ -2686,6 +2696,7 @@ pub static TOOLS: &[Tool] = &[
                     "look": choice("color (the default); silhouette, all of it black: does the shape read by itself? gray, by lightness: do its parts stand apart?", &["color", "silhouette", "gray"]),
                     "onion": yes("Show the frame before (red) and after (blue) faintly behind this one, to see what moves."),
                     "selection": yes("Show the selection's edge as a dashed line."),
+                    "uv": {"description": "Draw the edges of the attached model's faces over the picture, where they lie on the texture (model attaches one): true for the parts it shows, or a part's name or a list of them (* stands for anything).", "anyOf": [{"type": "boolean"}, {"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
                 }),
                 &[],
             )

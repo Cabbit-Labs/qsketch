@@ -104,7 +104,7 @@ fn parse_hex(text: &str) -> Option<Rgba8> {
 }
 
 /// Whether `name` is what `pattern` asks for: the same, or with each `*` standing for anything.
-fn matches(pattern: &str, name: &str) -> bool {
+pub fn matches(pattern: &str, name: &str) -> bool {
     let parts: Vec<&str> = pattern.split('*').collect();
     let [first, middle @ .., last] = parts.as_slice() else { return pattern == name };
     let Some(mut rest) = name.strip_prefix(first).and_then(|r| r.strip_suffix(last)) else { return false };

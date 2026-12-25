@@ -428,3 +428,181 @@ pub(super) fn opened(s: &mut Session) {
     }
     s.notes.push(note);
 }
+
+// ---- which parts
+
+impl Model {
+    fn names(&self) -> String {
+        list_said(self.parts.iter().take(100).map(|p| format!("{:?}", p.name)))
+    }
+
+    /// The parts `value` names: a name (a `*` in it stands for anything), or a list of names.
+    fn pick(&self, value: &Value) -> Result<Vec<usize>> {
+        let asked = match value {
+            Value::Array(list) if !list.is_empty() => list.iter().collect(),
+            v => vec![v],
+        };
+        let mut out = Vec::new();
+        for v in asked {
+            let Some(want) = v.as_str() else {
+                bail!("a part is named by a string, not {v}; the parts are: {}", self.names())
+            };
+            let named = |f: &dyn Fn(&str) -> bool| -> Vec<usize> {
+                (0..self.parts.len()).filter(|&i| f(&self.parts[i].name)).collect()
+            };
+            let mut found = named(&|n| n == want);
+            if found.is_empty() && want.contains('*') {
+                found = named(&|n| crate::session::matches(want, n));
+            }
+            if found.is_empty() {
+                bail!("no part is called {want:?}; the parts are: {}", self.names());
+            }
+            out.extend(found);
+        }
+        out.sort_unstable();
+        out.dedup();
+        Ok(out)
+    }
+
+    /// A flag a triangle: whether it is in one of `parts`.
+    fn triangles_of(&self, parts: impl IntoIterator<Item = usize>) -> Vec<bool> {
+        let mut out = vec![false; self.mesh.triangle_count()];
+        for i in parts {
+            let r = &self.parts[i].triangles;
+            out[r.start as usize..r.end as usize].fill(true);
+        }
+        out
+    }
+
+    fn shown_triangles(&self) -> Vec<bool> {
+        self.triangles_of((0..self.parts.len()).filter(|&i| self.parts[i].shown))
+    }
+}
+
+fn attached(s: &Session) -> Result<&Model> {
+    s.attached.model.as_ref().ok_or_else(|| anyhow!("no model is attached: model with \"path\" attaches a .glb"))
+}
+
+// ---- the faces' edges over a render
+
+const LINE: Rgba8 = Rgba8::new(0xf2, 0xf4, 0xf8, 0xf0);
+const UNDER: Rgba8 = Rgba8::new(0x08, 0x08, 0x0c, 0xb0);
+/// The most edges drawn: more would cover the picture they lie on.
+const EDGES_MOST: usize = 60_000;
+
+/// The part of the line from `a` to `b` that lies in the box from (0, 0) to `far`.
+fn clipped(a: [f64; 2], b: [f64; 2], far: [f64; 2]) -> Option<[[f64; 2]; 2]> {
+    let (mut from, mut to) = (0.0f64, 1.0f64);
+    for k in 0..2 {
+        let step = b[k] - a[k];
+        if step == 0.0 {
+            if a[k] < 0.0 || a[k] > far[k] {
+                return None;
+            }
+        } else {
+            let (s, e) = (-a[k] / step, (far[k] - a[k]) / step);
+            (from, to) = (from.max(s.min(e)), to.min(s.max(e)));
+        }
+    }
+    let at = |t: f64| [0, 1].map(|k| (a[k] + (b[k] - a[k]) * t).clamp(0.0, far[k]));
+    (from <= to).then(|| [at(from), at(to)])
+}
+
+/// The pixels of the line from `a` to `b`.
+fn walk(a: (i32, i32), b: (i32, i32), mut at: impl FnMut(i32, i32)) {
+    let (dx, dy) = ((b.0 - a.0).abs(), -(b.1 - a.1).abs());
+    let (sx, sy) = (if a.0 < b.0 { 1 } else { -1 }, if a.1 < b.1 { 1 } else { -1 });
+    let ((mut x, mut y), mut off) = (a, dx + dy);
+    loop {
+        at(x, y);
+        if (x, y) == b {
+            break;
+        }
+        let twice = 2 * off;
+        if twice >= dy {
+            off += dy;
+            x += sx;
+        }
+        if twice <= dx {
+            off += dx;
+            y += sy;
+        }
+    }
+}
+
+/// The edges of the faces that `uv` asks for, to lay over a picture of `region` of the canvas drawn at `zoom`: a see-
+/// through picture of the same size, and what to say about it.
+pub(super) fn uv_lines(
+    s: &Session,
+    a: &Args,
+    region: IRect,
+    canvas: (u32, u32),
+    zoom: Zoom,
+) -> Result<Option<(Raster, String)>> {
+    let asked = match a.get("uv") {
+        None | Some(Value::Bool(false)) => return Ok(None),
+        Some(v) => v,
+    };
+    let m = attached(s)?;
+    let which = match asked {
+        Value::Bool(_) => m.shown_triangles(),
+        names => m.triangles_of(m.pick(names)?),
+    };
+    let scale = match zoom {
+        Zoom::Up(z) => f64::from(z),
+        Zoom::Down(z) => 1.0 / f64::from(z),
+    };
+    let size = [f64::from(canvas.0), f64::from(canvas.1)];
+    let (w, h) = (zoom.size(region.w as u32) as i32, zoom.size(region.h as u32) as i32);
+
+    let mut lines = HashSet::new();
+    let mut wrapped = false;
+    for t in (0..m.mesh.triangle_count()).filter(|&t| which[t]) {
+        let uv = m.corners(t);
+        let (u0, u1) = repeats(uv.map(|p| p[0]));
+        let (v0, v1) = repeats(uv.map(|p| p[1]));
+        wrapped |= (u0, u1, v0, v1) != (0, 0, 0, 0);
+        if u1 - u0 >= REPEATS_MOST || v1 - v0 >= REPEATS_MOST {
+            continue;
+        }
+        for (i, j) in (u0..=u1).flat_map(|i| (v0..=v1).map(move |j| (i, j))) {
+            let p = uv.map(|p| [(p[0] - i as f64) * size[0], (p[1] - j as f64) * size[1]]);
+            for (from, to) in [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])] {
+                let Some(on_canvas) = clipped(from, to, size) else { continue };
+                // (a line on the canvas's far edge is drawn in its last row of pixels)
+                let [from, to] = on_canvas.map(|p| {
+                    let [x, y] = [0, 1].map(|k| (p[k] * scale + SLIVER).min(size[k] * scale - 1.0).max(0.0));
+                    [x - f64::from(region.x) * scale, y - f64::from(region.y) * scale]
+                });
+                // (and so is one on the far edge of the region)
+                let Some(seen) = clipped(from, to, [f64::from(w) + 0.5, f64::from(h) + 0.5]) else { continue };
+                let [from, to] = seen.map(|p| ((p[0] as i32).min(w - 1), (p[1] as i32).min(h - 1)));
+                lines.insert((from.min(to), from.max(to)));
+            }
+        }
+        if lines.len() > EDGES_MOST {
+            bail!("there are more edges than can be told apart: \"uv\" takes part names, to draw some of them");
+        }
+    }
+
+    let mut over = Raster::new(w as u32, h as u32);
+    for &(from, to) in &lines {
+        walk(from, to, |x, y| {
+            for (x, y) in IRect::new(x - 1, y - 1, 3, 3).intersect(&IRect::new(0, 0, w, h)).iter() {
+                over.set_pixel(x, y, UNDER);
+            }
+        });
+    }
+    for &(from, to) in &lines {
+        walk(from, to, |x, y| over.set_pixel(x, y, LINE));
+    }
+    let mut said = if lines.is_empty() {
+        ", and no face's edge is in it".to_string()
+    } else {
+        ", the edges of the model's faces drawn over it".to_string()
+    };
+    if wrapped {
+        said += " (some UVs are past the canvas's edges: they are drawn where the repeating texture has them)";
+    }
+    Ok(Some((over, said)))
+}
