@@ -1213,7 +1213,7 @@ pub struct Settings {
 
 /// Current settings schema. 1 = right-click picks a color; 2 = smaller loupe;
 /// 3 = softer default brush edge.
-pub const SCHEMA: u32 = 3;
+pub const SCHEMA: u32 = 4;
 
 impl Settings {
     pub fn config_dir() -> Option<PathBuf> {
@@ -1287,6 +1287,16 @@ impl Settings {
             for b in [&mut paint.brush, &mut paint.eraser].into_iter().chain(paint.presets.iter_mut()) {
                 if b.is_round() && b.antialias && b.hardness == 0.9 && b.edge_feather == LEGACY_EDGE_FEATHER {
                     b.edge_feather = DEFAULT_EDGE_FEATHER;
+                }
+            }
+        }
+        // 3 → 4: the wear and stone brushes join a preset list saved before
+        // they shipped, unless a brush there already has the name.
+        if self.schema < 4 && !self.paint.presets.is_empty() {
+            let mine = &mut self.paint.presets;
+            for p in BrushSettings::presets().into_iter().skip_while(|p| p.name != "Rust Bloom") {
+                if mine.iter().all(|m| m.name != p.name) {
+                    mine.push(p);
                 }
             }
         }
@@ -1367,8 +1377,10 @@ mod tests {
         assert_eq!(s.schema, SCHEMA);
         assert_eq!(s.paint.brush.edge_feather, DEFAULT_EDGE_FEATHER);
         assert_eq!(s.paint.eraser.edge_feather, DEFAULT_EDGE_FEATHER);
-        let rims: Vec<f32> = s.paint.presets.iter().map(|p| p.edge_feather).collect();
+        let rims: Vec<f32> = s.paint.presets.iter().take(4).map(|p| p.edge_feather).collect();
         assert_eq!(rims, [DEFAULT_EDGE_FEATHER, 1.0, 1.0, 1.0]);
+        // The wear brushes joined the list, once.
+        assert_eq!(s.paint.presets.iter().filter(|p| p.name == "Rust Bloom").count(), 1);
         // Already current: a rim chosen by hand is not touched again.
         s.paint.brush.edge_feather = LEGACY_EDGE_FEATHER;
         s.migrate();

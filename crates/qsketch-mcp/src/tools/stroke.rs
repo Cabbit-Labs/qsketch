@@ -25,6 +25,7 @@ fn path_prop(what: &str) -> Value {
 
 pub(super) fn stroke_schema() -> Value {
     let brushes: Vec<String> = BrushSettings::presets().into_iter().map(|p| p.name).collect();
+    let textures = texture_names();
     let least =
         |what: &str, lo: f64, hi: f64| json!({"description": what, "type": "number", "minimum": lo, "maximum": hi});
     schema(
@@ -43,6 +44,10 @@ pub(super) fn stroke_schema() -> Value {
             "scatter": least("How far dabs are thrown off the path, in sizes. 0 is none.", 0.0, 5.0),
             "angle": number("The tip's turn in degrees, clockwise: flat and textured tips."),
             "roundness": least("The tip's height against its width: under 1 is a flat, chisel tip.", 0.01, 1.0),
+            "texture": {"description": format!("The grain the brush paints through, standing still on the canvas: a name, or \"none\". Default: the brush's own. {}.", list_said(textures)), "type": "string"},
+            "texture_scale": least("The grain's size: 1 is its own, 2 twice as large.", 0.1, 8.0),
+            "texture_depth": least("How strongly the grain shows.", 0.0, 1.0),
+            "texture_invert": yes("Paint where the grain would hold it back."),
             "taper": {"description": "Thin and fade in from the start and out to the end: the share of each path's length that takes, as 0.3, or [start, end] such as [0, 0.6] for a tail.", "anyOf": [{"type": "number", "minimum": 0, "maximum": 1}, {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1}, "minItems": 2, "maxItems": 2}]},
             "seed": whole("For a brush with chance in it (scatter, jitter, chalk): the same seed paints the same picture. Default 1.", 0),
             "mirror": mirror_prop(),
@@ -143,10 +148,26 @@ fn brush(a: &Args) -> Result<BrushSettings> {
         b.scattering = far > 0.0;
         b.scatter = far;
     }
+    if let Some(name) = a.str("texture")? {
+        b.texture_enabled = !name.eq_ignore_ascii_case("none");
+        if b.texture_enabled {
+            b.texture = texture_names()
+                .into_iter()
+                .find(|n| n.eq_ignore_ascii_case(name))
+                .ok_or_else(|| anyhow!("no texture is called {name:?}; they are: {}", list_said(texture_names())))?;
+        }
+    }
+    b.texture_scale = within(a, "texture_scale", 0.1, 8.0)?.unwrap_or(b.texture_scale);
+    b.texture_depth = within(a, "texture_depth", 0.0, 1.0)?.unwrap_or(b.texture_depth);
+    b.texture_invert = a.flag("texture_invert")?.unwrap_or(b.texture_invert);
     // the path is given, not drawn by hand: nothing is to steady it
     b.smoothing = 0.0;
     b.pressure_taper = 0.0;
     Ok(b)
+}
+
+fn texture_names() -> Vec<String> {
+    builtin_textures().into_iter().map(|t| t.name).collect()
 }
 
 fn library(name: &str, textures: bool) -> Option<Arc<TipImage>> {

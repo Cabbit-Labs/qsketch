@@ -102,6 +102,14 @@ pub const SPECS: &[Spec] = &[
     spec!("Cracks", "Stone & Earth", 256, cracks),
     spec!("Craquelure", "Stone & Earth", 256, craquelure),
     spec!("Leather", "Stone & Earth", 256, leather),
+    spec!("Sandstone Beds", "Stone & Earth", 512, sandstone_beds),
+    spec!("Weathered Rock", "Stone & Earth", 512, weathered_rock),
+    spec!("Caked Dust", "Stone & Earth", 256, caked_dust),
+    spec!("Rust Scale", "Wear", 256, rust_scale),
+    spec!("Corrosion", "Wear", 512, corrosion),
+    spec!("Flaked Paint", "Wear", 512, flaked_paint),
+    spec!("Rain Streaks", "Wear", 512, rain_streaks),
+    spec!("Lichen", "Wear", 512, lichen),
     spec!("Wood Grain", "Surface", 256, wood_grain),
     spec!("Bark", "Surface", 256, bark),
     spec!("Hammered Metal", "Surface", 256, hammered_metal),
@@ -920,4 +928,118 @@ fn felt_fibers(n: usize, seed: u64) -> Field {
     let short = pulp(n, 900, (4.0, 10.0), (0.6, 1.1), 1.0, seed + 1);
     let haze = fbm(n, 16, 3, 0.55, seed + 2);
     tone(haze.add(&long, 0.9).add(&short, 0.6), 1.0)
+}
+
+// ---- worn and weathered -----------------------------------------------------
+
+/// Sediment: beds of uneven thickness lying level, each its own hardness, with
+/// fine laminae in them and grit throughout. Runs along x.
+fn sandstone_beds(n: usize, seed: u64) -> Field {
+    // Few cells across and many down stretch the noise into beds.
+    let bend = fbm_xy(n, 3, 3, 3, 0.5, seed);
+    let thick = fbm_xy(n, 1, 9, 2, 0.6, seed + 1);
+    let laminae = fbm_xy(n, 2, 52, 2, 0.6, seed + 2);
+    let still = Field::new(n, 0.0);
+    let beds = thick.warped(&still, &bend, 3.0);
+    // A bed ends in a ledge: the slow noise in steps, with a dark seam below each.
+    let steps = beds.map(|v| {
+        let t = v * 1.9;
+        let f = t - t.floor();
+        t.floor() + smooth(0.0, 0.25, f) - 0.9 * (1.0 - smooth(0.0, 0.16, f))
+    });
+    let fine = laminae.warped(&still, &bend, 3.0);
+    let pits = fbm(n, 60, 3, 0.6, seed + 3);
+    let grit = white(n, seed + 4).blur(0.6).standardize();
+    tone(steps.standardize().add(&fine, 0.55).add(&pits, 0.35).add(&grit, 0.22), 0.95)
+}
+
+/// Rock left out for an age: broad swells, a network of worn cracks, pits.
+fn weathered_rock(n: usize, seed: u64) -> Field {
+    let swell = fbm(n, 5, 6, 0.58, seed);
+    // Ridged noise is dark along its zero lines, which join up as cracks do.
+    let ridged = fbm(n, 6, 5, 0.55, seed + 1).map(|v| smooth(0.0, 0.16, v.abs()));
+    let fine = fbm(n, 15, 4, 0.55, seed + 2).map(|v| 0.6 + 0.4 * smooth(0.0, 0.22, v.abs()));
+    let pits = spots(n, 900, (0.8, 5.0), seed + 3);
+    let grit = white(n, seed + 4).blur(0.7).standardize();
+    let ground = tone(swell.add(&grit, 0.2), 0.85);
+    let cracked = ground.combine(&ridged, |g, c| g * (0.25 + 0.75 * c)).combine(&fine, |g, c| g * c);
+    tone(cracked.combine(&pits, |g, p| g * (1.0 - 0.7 * p)), 0.95)
+}
+
+/// Dust that has been wet and dried: soft drifts, clots and bare patches.
+fn caked_dust(n: usize, seed: u64) -> Field {
+    let drift = fbm(n, 4, 5, 0.6, seed);
+    let clots = lumps(n, 30, 1.0, 0.8, 0.8, seed + 1).standardize();
+    let grit = white(n, seed + 2).blur(0.5).standardize();
+    tone(drift.add(&clots, 0.35).add(&grit, 0.25), 1.1)
+}
+
+/// Rust close to: plates of scale lifting off each other, pitted dark.
+fn rust_scale(n: usize, seed: u64) -> Field {
+    let plates = fbm(n, 14, 5, 0.62, seed);
+    let lit = plates.relief(-0.7, -0.7, 1.1).standardize();
+    let pits = spots(n, 700, (0.7, 3.2), seed + 1);
+    let grit = white(n, seed + 2).blur(0.6).standardize();
+    tone(plates.add(&lit, 0.7).add(&grit, 0.25), 1.0).combine(&pits, |a, p| a * (1.0 - 0.8 * p))
+}
+
+/// Where rust has come through: clean black and white, white the rust, the
+/// rim wandering and islands left. The mask for bare metal, primer and paint.
+fn corrosion(n: usize, seed: u64) -> Field {
+    let slow = fbm(n, 6, 7, 0.6, seed).equalize(1.0);
+    crisp(slow, 0.52, 0.56)
+}
+
+/// Old paint: most of it holding, in plates parted by hairline cracks, gone in
+/// ragged pieces. White is the paint that is left.
+fn flaked_paint(n: usize, seed: u64) -> Field {
+    let c = cells(n, 26, 1.0, seed);
+    let (wx, wy) = (fbm(n, 20, 3, 0.5, seed + 1).equalize(1.0), fbm(n, 20, 3, 0.5, seed + 2).equalize(1.0));
+    let slow = fbm(n, 5, 6, 0.6, seed + 3).equalize(1.0);
+    // Averaged over a flake as nearly as its number can tell: a plate goes whole.
+    let plates = Field::from_fn(n, |x, y| {
+        let i = y * n + x;
+        let gone = slow.v[i] + 0.22 * (hash01(c.c1[i], 1, seed) - 0.5);
+        let held = 1.0 - smooth(0.66, 0.68, gone);
+        // The hairlines open near where paint has gone.
+        let near = smooth(0.35, 0.66, gone);
+        let line = smooth(0.0, 0.10, c.f2.v[i] - c.f1.v[i]);
+        held * (1.0 - 0.8 * near * (1.0 - line)) * (0.86 + 0.14 * hash01(c.c1[i], 2, seed))
+    });
+    plates.warped(&wx, &wy, 5.0)
+}
+
+/// What rain has drawn down a wall: streaks along y, bunched, of every length.
+fn rain_streaks(n: usize, seed: u64) -> Field {
+    let narrow = fbm_xy(n, 90, 3, 2, 0.6, seed);
+    let broad = fbm_xy(n, 22, 2, 3, 0.55, seed + 1);
+    let bunch = fbm(n, 4, 3, 0.5, seed + 2).equalize(1.0);
+    let f = narrow.add(&broad, 0.9).equalize(1.0);
+    f.combine(&bunch, |s, b| smooth(0.42, 0.98, s * (0.55 + 0.7 * b))).map(|v| v.powf(0.8))
+}
+
+/// Lichen over stone: rosettes of a few sizes, crusted, hollow where they are
+/// old, crumbs round their rims.
+fn lichen(n: usize, seed: u64) -> Field {
+    let mut rng = Rng::new(seed);
+    let mut near = Field::new(n, 0.0);
+    for _ in 0..34 {
+        let (x, y) = (rng.unit() * n as f32, rng.unit() * n as f32);
+        let r = n as f32 * (0.02 + 0.10 * rng.unit().powi(2));
+        // A cone from the middle out: 1 at the center, 0 at the rim.
+        near.stamp(
+            (x - r, y - r),
+            (x + r, y + r),
+            |px, py| (1.0 - ((px - x).powi(2) + (py - y).powi(2)).sqrt() / r).max(0.0),
+            f32::max,
+        );
+    }
+    let (wx, wy) = (fbm(n, 26, 4, 0.6, seed + 1).equalize(1.0), fbm(n, 26, 4, 0.6, seed + 2).equalize(1.0));
+    let near = near.warped(&wx, &wy, 13.0);
+    let crust = fbm(n, 56, 3, 0.6, seed + 3).equalize(1.0);
+    near.combine(&crust, |d, c| {
+        let body = smooth(0.10, 0.16, d) * smooth(0.0, 0.2, 1.12 - 0.55 * smooth(0.35, 0.9, d) - c);
+        let crumbs = smooth(0.90, 0.95, c) * smooth(0.005, 0.06, d);
+        body.max(0.8 * crumbs) * (0.7 + 0.3 * c)
+    })
 }

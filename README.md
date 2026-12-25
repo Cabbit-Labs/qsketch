@@ -11,8 +11,9 @@ keyboard.
 ## Features
 
 **Painting**
-- Brush engine with separate flow and opacity, pressure curves, thirteen
-  presets, and brush tips imported from PNG, GIMP (`.gbr`, `.gih`) and
+- Brush engine with separate flow and opacity, pressure curves, twenty-two
+  presets (nine for rust, old paint, dirt and rock: [docs/BRUSHES.md](docs/BRUSHES.md)),
+  and brush tips imported from PNG, GIMP (`.gbr`, `.gih`) and
   Photoshop (`.abr`) files.
 - Smudge, Clone Stamp, Liquify, symmetry (mirror or radial) and stroke
   stabilizers. Shift+click draws straight lines.

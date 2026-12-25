@@ -686,7 +686,11 @@ mod tests {
 
     /// Tips whose outline is meant to be a crisp edge, but a clean one: an
     /// antialiased rim, never a stair-step.
-    const CRISP: [&str; 13] = [
+    const CRISP: [&str; 17] = [
+        "Corroded Patch",
+        "Paint Chips",
+        "Stone Pits",
+        "Lichen Rosette",
         "Hard Round AA",
         "Torn Edge Round",
         "Ink Blot Round",

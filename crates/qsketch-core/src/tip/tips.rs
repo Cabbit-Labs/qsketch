@@ -10,7 +10,7 @@
 
 use std::f32::consts::TAU;
 
-use super::field::{fbm, fbm_xy, smooth, white, Field};
+use super::field::{cells, fbm, fbm_xy, hash01, smooth, white, Field};
 use super::Rng;
 
 type Gen = fn(usize, u64) -> Field;
@@ -83,6 +83,11 @@ pub const SPECS: &[Spec] = &[
     spec!("Torn Edge Round", "Natural Rounds", torn_edge_round),
     spec!("Splatter Edge Round", "Natural Rounds", splatter_edge_round),
     spec!("Ink Blot Round", "Natural Rounds", ink_blot_round),
+    spec!("Corroded Patch", "Wear and Weather", corroded_patch),
+    spec!("Paint Chips", "Wear and Weather", paint_chips),
+    spec!("Stone Pits", "Wear and Weather", stone_pits),
+    spec!("Lichen Rosette", "Wear and Weather", lichen_rosette),
+    spec!("Grime Cloud", "Wear and Weather", grime_cloud),
 ];
 
 // ---- building blocks --------------------------------------------------------
@@ -504,4 +509,83 @@ fn ink_blot_round(n: usize, seed: u64) -> Field {
         drops.push((x, y, size, 1.0));
     }
     dots(body, &drops)
+}
+
+// ---- wear and weather -------------------------------------------------------
+
+/// A patch eaten out of a surface: slow noise cut at a level that rises toward
+/// the rim, so the outline wanders and leaves islands, as rust does.
+fn corroded_patch(n: usize, seed: u64) -> Field {
+    let slow = noise(n, 5, 5, 0.6, seed);
+    let mottle = noise(n, 22, 4, 0.6, seed + 1);
+    // Softened a hair, then faded again: the finest wrinkles are a texel wide.
+    let patch = polar(n, |i, r, _, _| {
+        let left = slow.v[i] + 1.7 * (1.0 - r) - 1.12;
+        smooth(0.0, 0.08, left) * (0.78 + 0.22 * mottle.v[i])
+    })
+    .blur(0.6);
+    polar(n, |i, _, _, _| patch.v[i])
+}
+
+/// Angular flakes with gaps between them, dense in the middle and few at the
+/// rim: paint, plaster or bark coming off in plates.
+fn paint_chips(n: usize, seed: u64) -> Field {
+    let c = cells(n, 13, 1.0, seed);
+    let (wx, wy) = (fbm(n, 14, 3, 0.5, seed + 1).equalize(1.0), fbm(n, 14, 3, 0.5, seed + 2).equalize(1.0));
+    let plates = Field::from_fn(n, |x, y| {
+        let i = y * n + x;
+        let id = c.c1[i];
+        // The cell's own distance out decides, so a flake is whole or gone.
+        let (cx, cy) = ((id % 13) as f32 + 0.5, (id / 13) as f32 + 0.5);
+        let out = ((cx / 6.5 - 1.0).powi(2) + (cy / 6.5 - 1.0).powi(2)).sqrt();
+        let there = hash01(id, 3, seed) > 0.12 + 1.05 * smooth(0.2, 0.92, out);
+        let gap = smooth(0.05, 0.16, c.f2.v[i] - c.f1.v[i]);
+        if there {
+            gap * (0.8 + 0.2 * hash01(id, 4, seed))
+        } else {
+            0.0
+        }
+    })
+    .warped(&wx, &wy, 3.0)
+    .blur(0.7);
+    polar(n, |i, _, _, _| plates.v[i])
+}
+
+/// Pits of every size, a few large and many small, with uneven rims.
+fn stone_pits(n: usize, seed: u64) -> Field {
+    let mut rng = Rng::new(seed);
+    let mut pits = Field::new(n, 0.0);
+    let half = n as f32 * 0.5;
+    for _ in 0..170 {
+        let r = half * (0.012 + 0.085 * rng.unit().powi(4));
+        let d = 0.88 * rng.unit().sqrt();
+        let (x, y) = at_radius(&mut rng, d);
+        pits.disc(half + x * half, half + y * half, r, 0.55 + 0.45 * rng.unit(), f32::max);
+    }
+    let (wx, wy) = (fbm(n, 24, 3, 0.55, seed + 1).equalize(1.0), fbm(n, 24, 3, 0.55, seed + 2).equalize(1.0));
+    let pits = pits.warped(&wx, &wy, 1.6).blur(0.7);
+    polar(n, |i, _, _, _| pits.v[i])
+}
+
+/// A lichen: a lobed crust, thin and broken in the old middle, thick at its
+/// growing rim, with crumbs beyond it.
+fn lichen_rosette(n: usize, seed: u64) -> Field {
+    let lobes = noise(n, 9, 4, 0.55, seed);
+    let crust = noise(n, 30, 4, 0.65, seed + 1);
+    let whole = polar(n, |i, r, _, _| {
+        let reff = r * (1.0 + 0.55 * (lobes.v[i] - 0.5));
+        let thick = 0.35 + 0.6 * smooth(0.15, 0.6, reff);
+        let body = smooth(0.0, 0.12, thick - crust.v[i] * 0.8) * (1.0 - smooth(0.7, 0.76, reff));
+        let crumbs = smooth(0.86, 0.92, crust.v[i]) * (1.0 - smooth(0.82, 0.9, reff));
+        body.max(crumbs) * (0.75 + 0.25 * crust.v[i])
+    })
+    .blur(0.6);
+    polar(n, |i, _, _, _| whole.v[i])
+}
+
+/// A soft cloud of dirt with no outline at all: laid over and over it builds
+/// uneven grime instead of a round shadow.
+fn grime_cloud(n: usize, seed: u64) -> Field {
+    let slow = noise(n, 4, 5, 0.6, seed);
+    polar(n, |i, r, _, _| gauss(r, 0.5) * smooth(0.1, 0.95, slow.v[i] + 0.25 * (1.0 - r)))
 }

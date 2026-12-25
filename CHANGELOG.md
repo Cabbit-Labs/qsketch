@@ -2,6 +2,14 @@
 
 All notable changes to qSketch are documented in this file.
 
+## Unreleased
+
+- Nine brushes for painting worn textures: **Rust Bloom**, **Flaked Paint**, **Paint Chips**, **Grime Wash**, **Rain Streaks**, **Stone
+  Grain**, **Strata**, **Stone Pits** and **Lichen**, made of five new tips (Wear and Weather) and eight new grains (Wear, and Stone & Earth).
+  They join a brush list you already have. How each is used: `docs/BRUSHES.md`.
+- MCP server: `stroke` takes `texture`, `texture_scale`, `texture_depth` and `texture_invert`, so any brush paints through any of the app's
+  grains.
+
 ## 0.78.0 — 2026-12-25
 
 - **Pixel Eraser** (`Shift+E`), a tool of its own beside the Eraser: hard-edged, with a square and a round tip one click apart in the options
