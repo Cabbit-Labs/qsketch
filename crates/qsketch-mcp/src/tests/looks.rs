@@ -126,6 +126,7 @@ fn adjustment_layers_are_added_and_changed() {
     ok(&mut s, "select", json!({"what": "rect", "rect": [0, 0, 4, 8]}));
     let call = json!({"adjustment": {"filter": "hue_saturation", "settings": {"hue": 120}}});
     let said = ok(&mut s, "add_layer", call).text;
+    assert!(said.contains("with the selection as its mask"));
     assert!(said.contains("hue_saturation (hue 120)"), "{said}");
     ok(&mut s, "select", json!({"what": "none"}));
     let green = Rgba8::rgb(0, 255, 0);

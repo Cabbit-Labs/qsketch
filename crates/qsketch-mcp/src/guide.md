@@ -48,7 +48,7 @@ qSketch is a painting and pixel-art app. This server holds one document in memor
 
 **Repeated parts.** Draw one window, leaf or leg, then `stamp` it: `at` takes a list of places, `flip` makes the other hand, `swap` other colors.
 
-**A mask.** Hide without erasing. `mask` `add` makes one: from the selection, `show_all`, `hide_all`, or another layer's `lightness` (`add_layer` noise, filter it, `mask` `add` with `source` naming it, then hide it). `mask` `paint` draws on it with the drawing tools, in grays: `{"action": "paint", "layer": "rust", "calls": [{"tool": "fill", "arguments": {"gradient": {"from": [0, 0], "to": [0, 63], "colors": ["white", "black"]}}}]}`. `show` looks at it. Black hides.
+**A mask.** Hide without erasing. `mask` `add` makes one: from the selection, `show_all`, `hide_all`, or another layer's `lightness` (`add_layer` noise, filter it, `mask` `add` with `source` naming it, then hide it). `mask` `paint` draws on it with the drawing tools, in grays: `{"action": "paint", "layer": "rust", "calls": [{"tool": "fill", "arguments": {"gradient": {"from": [0, 0], "to": [0, 63], "colors": ["white", "black"]}}}]}`. `show` looks at it. Black hides. A layer `clipped` to a masked one still shows where the mask hides: give it a mask too.
 
 **An adjustment layer** recolors what is below it and can still be changed: `add_layer` with `adjustment: {"filter": "hue_saturation", "settings": {"hue": 40}}`, later `set_layer` with `adjustment: {"settings": {"saturation": -30}}`. The filters: brightness_contrast, levels, curves, color_balance, hue_saturation, posterize, gradient_map, black_white. `clipped: true` keeps it to the one layer below; `mask` `paint` keeps it off parts; `opacity` weakens it.
 

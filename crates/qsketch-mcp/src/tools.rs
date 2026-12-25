@@ -764,7 +764,10 @@ fn add_layer(s: &mut Session, a: &Args) -> Result<Reply> {
     };
     let said = match &l.props.adjustment {
         _ if group => format!("{:?}, a group", l.name()),
-        Some(f) => format!("{:?}, an adjustment layer of {}", l.name(), filters::summed_up(f)),
+        Some(f) => {
+            let masked = if l.mask.is_some() { ", with the selection as its mask" } else { "" };
+            format!("{:?}, an adjustment layer of {}{masked}", l.name(), filters::summed_up(f))
+        }
         None => s.describe(i),
     };
     Ok(Reply::edit("Add Layer", format!("Added {said} (id {}){place}. It is the active layer.", l.id())))
