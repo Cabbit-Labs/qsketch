@@ -8,22 +8,10 @@ obvious room to help. Nothing here is a promise of a delivery date.
 
 ## Not yet implemented
 
-- **Layer groups.** The layer stack (`DocState::layers`) is a flat
-  `Vec<Layer>`; there's no folder/group concept, so there's no way to
-  collapse, move or apply opacity/blend to a set of layers as a unit.
-- **Adjustment layers.** Invert/Desaturate/Brightness-Contrast/Hue-Saturation
-  (`ops.rs`) are destructive, one-shot pixel operations applied to a layer's
-  raster; there's no non-destructive adjustment-layer stack that composites
-  live and can be edited or reordered later.
-- **Free transform of a selection.** Pasted/floating pixels have move and
-  scale handles, but a lifted selection can only be translated; there's no
-  rotate or skew handle set before dropping it — only whole-canvas/whole-layer
-  flip and 90°-step rotation (`ops::flip_horizontal`, `ops::rotate_canvas`,
-  etc.).
-- **PSD layer groups and masks.** `.psd` files open and save with layers,
-  blend modes, opacity and clipping, but groups flatten into the layer list
-  on open (there are no groups in qsketch yet), masks and adjustment layers
-  are dropped, and 32-bit/CMYK/Lab documents are not supported.
+- **PSD groups and adjustment layers.** `.psd` files open and save with
+  layers, layer masks, blend modes, opacity and clipping, but groups flatten
+  into the layer list on open, adjustment layers are left out, and
+  32-bit/CMYK/Lab documents are not supported.
 - **Mipmapped zoom-out.** The canvas texture (`canvas/render.rs`) has a
   single mip level; `shader.wgsl` linear-filters when zoomed below 100%
   (`view.zoom < 1.0`), which can alias/shimmer at large zoom-out ratios

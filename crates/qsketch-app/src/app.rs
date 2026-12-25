@@ -2637,21 +2637,16 @@ impl QSketchApp {
                 self.state.toasts.push(Level::Info, msg);
             }
             Action::BrushSizeUp | Action::BrushSizeDown => {
+                if dialogs::liquify::resize_brush(&mut self.state, action == Action::BrushSizeUp) {
+                    return;
+                }
                 // The tool the user picked, not a held-modifier stand-in: with
                 // Alt down the eyedropper is in hand, but Alt+wheel means the
                 // brush underneath.
                 let tool =
                     if self.state.current_brush().is_some() { self.state.effective_tool() } else { self.state.tool };
                 if let Some(b) = self.state.brush_for_tool_mut(tool) {
-                    let step = if b.size < 10.0 {
-                        1.0
-                    } else if b.size < 50.0 {
-                        2.0
-                    } else if b.size < 200.0 {
-                        10.0
-                    } else {
-                        25.0
-                    };
+                    let step = crate::tools::brush_size_step(b.size);
                     b.size = if action == Action::BrushSizeUp { b.size + step } else { b.size - step };
                     b.clamp();
                 }
@@ -3015,7 +3010,10 @@ impl eframe::App for QSketchApp {
         crate::anim::tick(&mut self.state, &ctx);
         self.tick_work_time(&ctx);
         self.enforce_fullscreen(&ctx);
-        self.state.autosave.tick(&self.state.docs, &self.state.settings.general, self.state.session.is_some(), &ctx);
+        // (nor while Liquify has its work off the canvas)
+        let mid_stroke = self.state.session.is_some() || dialogs::liquify::shows_original(&self.state);
+        let liquify = dialogs::liquify::at_work(&self.state);
+        self.state.autosave.tick(&self.state.docs, &self.state.settings.general, mid_stroke, liquify, &ctx);
         if self.state.updater.ctx.is_none() {
             self.state.updater.ctx = Some(ctx.clone());
         }

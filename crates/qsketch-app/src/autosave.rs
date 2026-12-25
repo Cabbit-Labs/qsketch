@@ -147,11 +147,23 @@ pub fn discard(r: &Recoverable) {
 }
 
 /// The periodic snapshot driver, owned by the app.
+/// What a document holds: its history state's id, and the stamp of the Liquify
+/// strokes over it (`liquify::at_work`), which no history state has yet.
+type Held = (u64, Option<u64>);
+
+fn held(e: &DocEntry, liquify: Option<(DocId, u64)>) -> Held {
+    (e.doc.history.current_id(), liquify.filter(|(id, _)| *id == e.id).map(|(_, stamp)| stamp))
+}
+
+fn is_unsaved(e: &DocEntry, held: Held) -> bool {
+    e.doc.is_modified() || held.1.is_some()
+}
+
 pub struct Autosave {
     last_run: Instant,
     busy: Arc<AtomicBool>,
-    /// History state id each document had when last snapshotted.
-    snapshotted: std::collections::HashMap<DocId, u64>,
+    /// What each document held when last snapshotted.
+    snapshotted: std::collections::HashMap<DocId, Held>,
 }
 
 impl Default for Autosave {
@@ -163,7 +175,14 @@ impl Default for Autosave {
 impl Autosave {
     /// Call once per frame. Writes at most one document per interval tick so
     /// a multi-document session never stalls the UI thread.
-    pub fn tick(&mut self, docs: &[DocEntry], g: &GeneralSettings, session_active: bool, ctx: &egui::Context) {
+    pub fn tick(
+        &mut self,
+        docs: &[DocEntry],
+        g: &GeneralSettings,
+        session_active: bool,
+        liquify: Option<(DocId, u64)>,
+        ctx: &egui::Context,
+    ) {
         if !g.autosave {
             return;
         }
@@ -183,14 +202,14 @@ impl Autosave {
         ctx.request_repaint_after(interval);
         let Some(d) = dir() else { return };
         for e in docs {
-            let cursor = e.doc.history.current_id();
-            if !e.doc.is_modified() {
+            let now = held(e, liquify);
+            if !is_unsaved(e, now) {
                 if self.snapshotted.remove(&e.id).is_some() {
                     remove(e.id);
                 }
                 continue;
             }
-            if self.snapshotted.get(&e.id) == Some(&cursor) {
+            if self.snapshotted.get(&e.id) == Some(&now) {
                 continue;
             }
             let Some((qsk, json)) = paths_for(e.id) else { continue };
@@ -205,7 +224,7 @@ impl Autosave {
             let stats = e.doc.stats.clone();
             let guides = e.doc.guides.clone();
             let timelapse = e.doc.timelapse.clone();
-            self.snapshotted.insert(e.id, cursor);
+            self.snapshotted.insert(e.id, now);
             let busy = self.busy.clone();
             busy.store(true, Ordering::Relaxed);
             let repaint = ctx.clone();
@@ -286,7 +305,7 @@ impl Autosave {
                 .and_then(|_| Ok(std::fs::write(&json, serde_json::to_vec(&meta)?)?));
             match res {
                 Ok(()) => {
-                    self.snapshotted.insert(e.id, e.doc.history.current_id());
+                    self.snapshotted.insert(e.id, held(e, None));
                     if verify_disk {
                         let on_disk = e.doc.path.as_deref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
                         let ours = std::fs::metadata(&qsk).ok().map(|m| m.len());
@@ -308,5 +327,49 @@ impl Autosave {
     pub fn forget(&mut self, doc_id: DocId) {
         self.snapshotted.remove(&doc_id);
         remove(doc_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dialogs::liquify;
+    use crate::tools::{CanvasEvent, CanvasInput};
+
+    /// Liquify strokes are in no history step until OK, so a saved document
+    /// with some looked as if there was nothing to snapshot.
+    #[test]
+    fn liquify_strokes_count_as_unsaved_work() {
+        let mut state = AppState::new(crate::settings::Settings::default());
+        let mut doc = qsketch_core::Document::new(80, 80, Some(qsketch_core::Rgba8::WHITE), "t");
+        doc.mark_saved();
+        let id = state.add_document(doc);
+        let look = |state: &AppState| {
+            let e = state.doc(id).unwrap();
+            let h = held(e, liquify::at_work(state));
+            (is_unsaved(e, h), h)
+        };
+        liquify::open(&mut state);
+        assert!(!look(&state).0, "nothing drawn yet");
+        let at = |x: f32| CanvasInput {
+            doc: qsketch_core::Pt::new(x, 40.0),
+            screen: egui::pos2(x, 40.0),
+            pressure: 1.0,
+            mods: egui::Modifiers::NONE,
+            button: egui::PointerButton::Primary,
+        };
+        let mut seen = vec![look(&state).1];
+        for _ in 0..2 {
+            for ev in [CanvasEvent::Press(at(25.0)), CanvasEvent::Drag(at(45.0)), CanvasEvent::Release(at(45.0))] {
+                liquify::handle(&mut state, id, ev);
+            }
+            let (unsaved, now) = look(&state);
+            assert!(unsaved && !seen.contains(&now), "each stroke is new work");
+            seen.push(now);
+        }
+        assert_eq!(look(&state).1, seen[2], "and none is the same work");
+        liquify::undo(&mut state);
+        liquify::undo(&mut state);
+        assert!(!look(&state).0, "all taken back");
     }
 }

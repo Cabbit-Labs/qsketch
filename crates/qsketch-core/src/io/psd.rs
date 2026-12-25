@@ -1,9 +1,9 @@
 //! Photoshop `.psd` open/save, written from Adobe's public file-format
 //! specification. Scope: 8/16-bit RGB or grayscale, raw or RLE (PackBits)
-//! channel data, layer name/visibility/opacity/blend mode/clipping. Layer
-//! groups are flattened into the plain layer list on load; masks, adjustment
-//! layers, text and vector data are ignored (their raster contents, if any,
-//! are kept).
+//! channel data, layer name/visibility/opacity/blend mode/clipping and the
+//! user mask. Layer groups are flattened into the plain layer list on load;
+//! adjustment layers, vector masks, text and vector data are ignored (their
+//! raster contents, if any, are kept).
 
 use std::path::Path;
 

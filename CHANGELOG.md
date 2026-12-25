@@ -10,7 +10,11 @@ All notable changes to qSketch are documented in this file.
   tip's. It used to come out about a tenth smaller than its size.
 - **Liquify** no longer loses its work to other edits. Changing a layer's opacity, blend mode, locks, name or place, or the selection, leaves it
   open with the warp in place; moving the opacity slider used to throw every stroke away. Any other edit applies the work first, as an undo step
-  of its own, and Undo goes back into Liquify with its strokes. Undo also takes back a Cancel, and closing the file or quitting asks first.
+  of its own, and Undo goes back into Liquify with its strokes. Undo also takes back a Reset or a Cancel, and closing the file or quitting asks first.
+- Autosave covers Liquify while it is open, so a crash costs a few minutes of it at most. Saving in the middle keeps it open too, and the document
+  still counts as changed after that: saving and then canceling used to leave the warp in the file with nothing to show for it.
+- In Liquify, `[`, `]` and `Ctrl`+wheel size its own brush (they sized the paint brush), and **Show original** shows the picture without the
+  warp for as long as it is held.
 - `B` swaps between the Brush and the Pencil, and from any other tool goes back to the one of the two used last.
 - The Pencil and the Pixel Eraser show the exact point the pointer is at, inside the pixels they outline.
 - `Ctrl+PageDown` and `Ctrl+PageUp` step through the open tabs in the order they are shown, Home included (Window ▸ Next Tab / Previous Tab).

@@ -1329,6 +1329,7 @@ fn show_about(ctx: &Context, state: &mut AppState) {
 /// with every file-backed document as an argument, so the update lands the
 /// user back where they were.
 fn install_and_reopen(state: &mut AppState, artifact: &std::path::Path) -> Result<(), String> {
+    liquify::land(state);
     state.autosave.flush_all(&state.docs);
     let reopen: Vec<std::path::PathBuf> = state.docs.iter().filter_map(|d| d.doc.path.clone()).collect();
     crate::update::install_and_relaunch(artifact, &reopen)

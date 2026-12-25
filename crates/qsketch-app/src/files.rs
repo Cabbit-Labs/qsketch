@@ -181,6 +181,9 @@ pub fn write_document(state: &mut AppState, doc_id: DocId, path: &Path) -> bool 
     if state.settings.general.backups {
         crate::backups::take(path, state.settings.general.backup_versions as usize);
     }
+    // Liquify goes on through a save. The file gets the work so far.
+    crate::dialogs::liquify::show_original(state, false);
+    let liquify = crate::dialogs::liquify::at_work(state).is_some_and(|(id, _)| id == doc_id);
     let Some(entry) = state.doc_mut(doc_id) else { return false };
     // The count includes this save, so the file records it.
     let mut stats = entry.doc.stats.clone();
@@ -192,6 +195,10 @@ pub fn write_document(state: &mut AppState, doc_id: DocId, path: &Path) -> bool 
             entry.doc.path = Some(path.to_path_buf());
             entry.doc.title = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             entry.doc.mark_saved();
+            if liquify {
+                // No history step holds what the file has now.
+                entry.doc.mark_unsaved();
+            }
             entry.refresh_file_size();
             entry.format_ack = Some(path.to_path_buf());
             state.autosave.forget(doc_id);
@@ -199,7 +206,8 @@ pub fn write_document(state: &mut AppState, doc_id: DocId, path: &Path) -> bool 
             // A save is routine: a note in the status bar, not a toast that
             // sits over a panel for seconds.
             let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            state.status_msg = Some((format!("Saved {name}"), std::time::Instant::now()));
+            let so_far = if liquify { ", with Liquify as it is so far" } else { "" };
+            state.status_msg = Some((format!("Saved {name}{so_far}"), std::time::Instant::now()));
             true
         }
         Err(e) => {

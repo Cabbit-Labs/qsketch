@@ -314,7 +314,7 @@ included.
 
 | Command | Default shortcut |
 | --- | --- |
-| Increase Brush Size | `]` (also Ctrl+wheel up) |
+| Increase Brush Size | `]` (also Ctrl+wheel up). In Liquify, its own brush |
 | Decrease Brush Size | `[` |
 | Increase Hardness | `Shift+]` |
 | Decrease Hardness | `Shift+[` |

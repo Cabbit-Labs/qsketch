@@ -388,6 +388,16 @@ pub struct ToolOptions {
     pub eyedropper_sample_below: bool,
 }
 
+/// How far one press of `[` or `]` takes a brush of this size.
+pub fn brush_size_step(size: f32) -> f32 {
+    match size {
+        s if s < 10.0 => 1.0,
+        s if s < 50.0 => 2.0,
+        s if s < 200.0 => 10.0,
+        _ => 25.0,
+    }
+}
+
 fn default_liquify_size() -> f32 {
     120.0
 }

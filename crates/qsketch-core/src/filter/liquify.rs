@@ -59,12 +59,29 @@ impl Field {
         self.d.iter().all(|v| v[0] == 0.0 && v[1] == 0.0)
     }
 
-    /// Back to the untouched picture. Forgets the stroke history too.
-    pub fn reset(&mut self) {
-        self.d.iter_mut().for_each(|v| *v = [0.0; 2]);
-        self.open = None;
-        self.undo.clear();
-        self.redo.clear();
+    /// Back to the untouched picture, as one step that `undo` takes back like
+    /// a stroke. False when there was nothing to take off.
+    pub fn reset(&mut self) -> bool {
+        self.end_stroke();
+        let mut patch = Patch::default();
+        for ty in 0..(self.h as i32 + TILE - 1) / TILE {
+            for tx in 0..(self.w as i32 + TILE - 1) / TILE {
+                let r = self.tile_rect(tx, ty);
+                let mut saved = Vec::with_capacity((r.w * r.h) as usize);
+                for y in r.y..r.bottom() {
+                    let at = (y as u32 * self.w + r.x as u32) as usize;
+                    saved.extend_from_slice(&self.d[at..at + r.w as usize]);
+                }
+                if saved.iter().any(|v| *v != [0.0; 2]) {
+                    patch.tiles.push((tx, ty, saved));
+                }
+            }
+        }
+        self.d.fill([0.0; 2]);
+        let changed = !patch.tiles.is_empty();
+        self.open = Some(patch);
+        self.end_stroke();
+        changed
     }
 
     /// Start recording a stroke: edits until `end_stroke` undo as one step.
@@ -422,7 +439,29 @@ mod tests {
         f.begin_stroke();
         f.push(Pt::new(30.0, 30.0), Pt::new(2.0, 0.0), 10.0, 1.0, None);
         f.end_stroke();
-        f.reset();
-        assert!(!f.can_undo() && !f.can_redo() && f.is_identity());
+    }
+
+    /// Reset is a step of its own: undo brings every stroke back, still one
+    /// step each. With nothing to take off it leaves no step.
+    #[test]
+    fn reset_can_be_undone() {
+        let mut f = Field::new(150, 90);
+        assert!(!f.reset() && !f.can_undo());
+        for x in [20.0, 130.0] {
+            f.begin_stroke();
+            f.push(Pt::new(x, 80.0), Pt::new(4.0, 1.0), 25.0, 1.0, None);
+            f.end_stroke();
+        }
+        let both = whole(&f);
+        assert!(f.reset() && f.is_identity());
+        assert_eq!(f.undo_steps(), 3);
+        f.undo().expect("the reset undone");
+        assert_eq!(whole(&f), both);
+        f.redo().expect("and done again");
+        assert!(f.is_identity());
+        f.undo();
+        f.undo();
+        f.undo();
+        assert!(f.is_identity() && !f.can_undo());
     }
 }
