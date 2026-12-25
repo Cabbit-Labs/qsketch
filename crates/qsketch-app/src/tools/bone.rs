@@ -138,7 +138,7 @@ impl RigUi {
     pub fn mixing(&self, rig: &Rig) -> Option<(usize, u32, f32)> {
         let m = self.mix.filter(|m| m.from < rig.animations.len() && Some(m.from) != self.anim)?;
         let total = rig.mix_ms().max(1) as f32;
-        (m.elapsed_ms < total).then(|| (m.from, m.from_ms as u32, m.elapsed_ms / total))
+        (m.elapsed_ms < total).then_some((m.from, m.from_ms as u32, m.elapsed_ms / total))
     }
 
     /// The pose on screen: the selected animation at the playhead, blended
