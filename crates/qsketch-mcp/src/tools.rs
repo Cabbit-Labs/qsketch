@@ -1428,9 +1428,9 @@ fn set_palette(s: &mut Session, a: &Args) -> Result<Reply> {
 
 // ---- the selection
 
-const SELECTS: [&str; 13] = [
+const SELECTS: [&str; 14] = [
     "all", "none", "invert", "rect", "ellipse", "polygon", "wand", "color", "layer", "grow", "shrink", "border",
-    "feather",
+    "feather", "part",
 ];
 
 /// A selection of whole pixels: those covered by `least` or more. Core grows and shrinks one with a soft edge, whose
@@ -1514,6 +1514,7 @@ fn select(s: &mut Session, a: &Args) -> Result<Reply> {
         }
         "grow" => hard(&from()?.expanded(by), 128),
         "shrink" => hard(&from()?.contracted(by), 129),
+        "part" => model::part_mask(s, a, by)?,
         "border" => from()?.combine(&hard(&from()?.contracted(by), 129), SelectionOp::Subtract),
         _ => from()?.feathered(by),
     };
@@ -2583,7 +2584,7 @@ pub static TOOLS: &[Tool] = &[
         schema: || {
             schema(
                 json!({
-                    "what": choice("all, none, invert; rect, ellipse (with rect), polygon (with points); wand (the area round \"at\"), color (every pixel of it), layer (what it holds); grow, shrink, border (its outermost pixels), feather (a soft edge), each with by.", &SELECTS),
+                    "what": choice("all, none, invert; rect, ellipse (with rect), polygon (with points); wand (the area round \"at\"), color (every pixel of it), layer (what it holds); grow, shrink, border (its outermost pixels), feather (a soft edge), each with by; part (where the faces of the attached model's part lie on the texture, with part).", &SELECTS),
                     "rect": ints_prop("rect, ellipse: [x, y, width, height]", 4),
                     "points": points_prop("polygon: [[x, y], ...]"),
                     "at": ints_prop("wand: the pixel it starts from, as [x, y]", 2),
@@ -2592,7 +2593,8 @@ pub static TOOLS: &[Tool] = &[
                     "contiguous": yes("wand: only the area joined to it (the default), or that color everywhere."),
                     "sample": choice("wand, color, layer: one layer's pixels (the default) or all layers together.", &["layer", "all"]),
                     "layer": layer_prop("wand, color, layer: whose pixels to go by"),
-                    "by": number("grow, shrink, border, feather: how many pixels. Default 1."),
+                    "by": number("grow, shrink, border, feather: how many pixels. Default 1. part: how many pixels past its faces' edges to reach, for the smaller mip levels, never onto another part's faces. Default none."),
+                    "part": json!({"description": "part: the part's name (model lists them; * stands for anything) or a list of names.", "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]}),
                     "mode": choice("What to do with the selection there is. Default replace.", &["replace", "add", "subtract", "intersect"]),
                 }),
                 &["what"],

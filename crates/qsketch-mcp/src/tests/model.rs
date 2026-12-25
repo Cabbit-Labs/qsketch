@@ -184,3 +184,45 @@ fn render_draws_the_faces_edges_where_their_uvs_say() {
     assert!(lit(&r, 0, 20) && lit(&r, 20, 0) && lit(&r, 63, 20) && lit(&r, 20, 63) && !lit(&r, 20, 40));
     assert!(err(&mut s, "render", json!({"uv": "Nose"})).contains("\"Middle\""));
 }
+
+#[test]
+fn selecting_a_part_picks_the_pixels_its_faces_lie_on() {
+    let (_dir, path) = written(&two_parts(None));
+    let mut s = start(8, 8);
+    assert!(err(&mut s, "select", json!({"what": "part", "part": "Left"})).contains("no model"));
+    ok(&mut s, "model", json!({"path": path}));
+    assert!(err(&mut s, "select", json!({"what": "part"})).contains("\"Left\""));
+    assert!(err(&mut s, "select", json!({"what": "part", "part": "Middle"})).contains("\"Right\""));
+
+    let picked = |s: &Session, x: i32, y: i32| s.state().selection.as_ref().unwrap().get(x, y) == 255;
+    let count = |s: &Session| s.state().selection.as_ref().unwrap().data().iter().filter(|&&v| v > 0).count();
+    ok(&mut s, "select", json!({"what": "part", "part": "Left"}));
+    assert_eq!(count(&s), 16);
+    assert!(picked(&s, 0, 0) && picked(&s, 3, 3) && !picked(&s, 4, 3) && !picked(&s, 3, 4));
+    ok(&mut s, "fill", json!({"at": [0, 0], "color": "#ff0000"}));
+    assert_eq!((px(&s, "Layer 1", 3, 3).a, px(&s, "Layer 1", 4, 4).a), (255, 0));
+
+    ok(&mut s, "select", json!({"what": "part", "part": "Right", "mode": "add"}));
+    assert_eq!(count(&s), 32);
+    // past its edges, but not onto the other part
+    ok(&mut s, "select", json!({"what": "part", "part": "Left", "by": 1}));
+    assert!(picked(&s, 4, 0) && picked(&s, 0, 4) && !picked(&s, 4, 4) && !picked(&s, 5, 0));
+    ok(&mut s, "select", json!({"what": "part", "part": ["*"]}));
+    assert_eq!(count(&s), 32);
+}
+
+#[test]
+fn a_face_takes_every_pixel_it_reaches_into_and_no_more() {
+    // UVs between pixels, and a face that takes its color from one spot
+    let part = (facing(0.0, 0.0), uv_rect(0.2, 0.25, 0.55, 0.5));
+    let spot = (facing(3.0, 0.0), uv_rect(0.8, 0.8, 0.8, 0.8));
+    let (_dir, path) = written(&glb(&[("Part", &[part]), ("Spot", &[spot])], None));
+    let mut s = start(8, 8);
+    ok(&mut s, "model", json!({"path": path}));
+    ok(&mut s, "select", json!({"what": "part", "part": "Part"}));
+    let m = s.state().selection.clone().unwrap();
+    assert_eq!((m.bounds().x, m.bounds().y, m.bounds().w, m.bounds().h), (1, 2, 4, 2));
+    ok(&mut s, "select", json!({"what": "part", "part": "Spot"}));
+    let m = s.state().selection.clone().unwrap();
+    assert_eq!((m.bounds().x, m.bounds().y, m.bounds().w, m.bounds().h), (6, 6, 1, 1));
+}

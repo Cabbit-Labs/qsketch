@@ -606,3 +606,37 @@ pub(super) fn uv_lines(
     }
     Ok(Some((over, said)))
 }
+
+// ---- selecting a part
+
+/// What `select` with `what: "part"` picks: the pixels the parts' faces lie over, and with `by`, some past their edges
+/// where no other face lies.
+pub(super) fn part_mask(s: &mut Session, a: &Args, by: f32) -> Result<Mask> {
+    let m = attached(s)?;
+    let Some(names) = a.get("part") else { bail!("part needs \"part\", a name or a list: {}", m.names()) };
+    let which = m.triangles_of(m.pick(names)?);
+    let others: Vec<bool> = which.iter().map(|&w| !w).collect();
+    let (w, h) = (s.state().width, s.state().height);
+    let (own, others) = (m.covered(&which, w, h)?, m.covered(&others, w, h)?);
+    let mut mask = Mask::new(w, h);
+    let pixels = || (0..h as i32).flat_map(|y| (0..w as i32).map(move |x| (x, y)));
+    pixels().zip(&own).filter(|(_, &o)| o).for_each(|((x, y), _)| mask.set(x, y, 255));
+    mask.recompute_bounds();
+    if a.get("by").is_some() && !mask.is_empty() {
+        let grown = hard(&mask.expanded(by), 128);
+        for ((x, y), (&own, &other)) in pixels().zip(own.iter().zip(&others)) {
+            if !own && !other && grown.get(x, y) > 0 {
+                mask.set(x, y, 255);
+            }
+        }
+        mask.recompute_bounds();
+    }
+    let shared = own.iter().zip(&others).filter(|(&a, &b)| a && b).count();
+    if shared > 0 {
+        s.notes.push(format!(
+            "{} of the part's pixels lie under other parts' faces too, so paint there shows on both",
+            shared
+        ));
+    }
+    Ok(mask)
+}
