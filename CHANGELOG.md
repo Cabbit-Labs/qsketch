@@ -18,8 +18,13 @@ All notable changes to qSketch are documented in this file.
 - The Layers panel's icons stay on its bottom edge at any size. They could slide out of sight under the status bar.
 - A panel layout saved while no panel had the focus is read back at the next start. It was thrown away for the default one.
 - **`qsketch --mcp`**, a Model Context Protocol server: an agent such as Claude Code makes and edits pixel art, sprite sheets, tiles,
-  palettes and layered files with 26 tools, and looks at what it made, without a window. It can also shade a flat shape by where the light falls, write in pixel
+  palettes and layered files with 31 tools, and looks at what it made, without a window. It can also shade a flat shape by where the light falls, write in pixel
   fonts, fill with bricks, noise and dithers, stamp copies, and check a sprite for stray pixels and jagged lines. See "Agents (MCP)" in the README.
+  - It paints with the app's brushes, draws anti-aliased shapes, and wears a surface or an edge in one call: chips, scratches, stitches, tears.
+  - It adds layer masks, adjustment layers and layer effects.
+  - Its filters can wrap round the canvas, and `mend_seam` makes a texture's opposite sides meet.
+  - It attaches the `.glb` a texture is for, draws the faces' edges over the canvas, selects the pixels of a part, and shows the model wearing
+    the picture.
 - Making a picture smaller with Bilinear averages every pixel that goes into one. It looked at four of them, so a photo made much smaller came
   out rough.
 - Merge Down, Merge Group, Merge Visible and Flatten Image keep every frame of an animation. They merged only the frame being shown and lost the

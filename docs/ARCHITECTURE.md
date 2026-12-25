@@ -15,8 +15,8 @@ one small Windows-only shell extension):
   headless entry point in the same binary (`thumbnail.rs`) that Linux file
   managers run through the freedesktop thumbnailer the tarball installs.
 - **`crates/qsketch-mcp`** — the Model Context Protocol server behind
-  `qsketch --mcp`. It depends on `qsketch-core` alone; see
-  [The MCP server](#the-mcp-server).
+  `qsketch --mcp`. It depends on `qsketch-core`, and on `qsketch-3d` to read a
+  model; see [The MCP server](#the-mcp-server).
 - **`crates/qsketch-thumb`** — the Windows Explorer thumbnail provider, an
   in-process COM server (`IInitializeWithStream` + `IThumbnailProvider`)
   built as `qsketch_thumb.dll` with the `thumb` profile. It reads only the
@@ -377,6 +377,14 @@ input and output to `qsketch_mcp::serve`: JSON-RPC, one line a message.
   pictures and their grid; [`filters.rs`](../crates/qsketch-mcp/src/filters.rs)
   the filters by name; [`guide.md`](../crates/qsketch-mcp/src/guide.md) what an
   agent is told (its first paragraph on connecting).
+- The other files in [`tools/`](../crates/qsketch-mcp/src/tools): `cover.rs`
+  works out how much of each pixel a shape covers, for every soft edge;
+  `stroke.rs` drives core's brush engine; `scatter.rs` has the wear tools;
+  `seamless.rs` the filters that wrap and `mend_seam`; `looks.rs` masks,
+  adjustment layers and effects (`mask` `paint` swaps the mask in as a layer of
+  grays, runs the drawing tools on it, and takes it back); `model.rs` the
+  attached model, which is in the session, outside the document and its undo,
+  with the UV coverage and a small software rasterizer for previews.
 - [`session.rs`](../crates/qsketch-mcp/src/session.rs) holds the one
   `Document`. `Session::call` keeps the `DocState` from before (a cheap
   clone), runs the tool, and commits one history step, or puts the state back

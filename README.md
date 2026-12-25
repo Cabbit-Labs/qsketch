@@ -150,10 +150,28 @@ window's code.
   `draw_shape` (tapering curves too), `fill` (gradients, dithers, bricks,
   noise, scatter), `draw_text` (two pixel fonts), `stamp` (copies, flipped or
   recolored), `set_palette`, `select`, `transform`, `canvas`, `apply_filter`
-  (the app's filters, and a hard one-pixel outline).
+  (the app's filters, and a hard one-pixel outline). `draw_shape` with
+  `smooth: true` draws anti-aliased shapes at fractions of a pixel.
+- **Brushes:** `stroke` paints with the app's own brushes (paint, erase, smudge,
+  blur) along one path or many, with pressure or taper, the same each time from
+  a `seed`.
+- **Wear:** `scatter` lays chips, stains, scratches, stitches or copies of a
+  piece over a surface in one call, evenly or gathering toward edges and rims;
+  `ragged_edge` rubs, frays or tears an edge.
 - **Shading:** `shade` lights a flat shape as a round form or a bevel, from a
   side, in a ramp of palette colors.
 - **Structure:** `add_layer`, `set_layer`, `arrange_layers`, `frames`.
+- **Looks that can be changed later:** layer masks (`mask`, painted with the
+  drawing tools), adjustment layers and layer effects (`add_layer`,
+  `set_layer`).
+- **Seamless textures:** `apply_filter` with `wrap: true` has blurs, sharpening
+  and the like read round the canvas's edges; `mend_seam` makes opposite sides
+  meet.
+- **Textures for a model:** `model` attaches a `.glb`. `render` then draws its
+  faces' edges over the texture (`uv`) or shows the model wearing it from any
+  side (`view: "model"`), and `select` picks the pixels of a part. The `.glb`
+  is not written, and the palette regions of a Resin texture are not enforced
+  as they are in the window.
 - **Looking:** `render` answers with a PNG, enlarged, with an optional numbered
   grid, as a silhouette or in grays, or with the frames before and after behind
   it; `scene` and `read_pixels` answer in words and letters. `check_art` lists
@@ -166,8 +184,9 @@ window's code.
   `crates/qsketch-mcp/src/guide.md`).
 - A tool that fails changes nothing and says what would be right.
 
-Not included: brushwork, text layers, adjustment layers, layer masks and effects.
-The server does not reach a running window either; what that would take is in
+Not included: text layers, slices, tilemaps and skeletons (files that have them
+keep them). The server does not reach a running window either; what that would
+take is in
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#the-mcp-server). Checked on
 Linux; not yet checked on Windows.
 

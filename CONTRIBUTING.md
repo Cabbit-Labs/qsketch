@@ -42,7 +42,7 @@ The workspace has these main crates:
   palettes, the egui and dock styles, fonts and the Phosphor icon codepoints.
   No app state.
 - `crates/qsketch-mcp` — the MCP server behind `qsketch --mcp`, for agents: tools
-  over `qsketch-core`. No GUI or GPU code.
+  over `qsketch-core` and `qsketch-3d`. No GUI or GPU code.
 - `crates/qsketch-app` — the `egui`/`eframe`/`wgpu` desktop application.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how they fit together.
