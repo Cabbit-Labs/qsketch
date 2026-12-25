@@ -52,6 +52,17 @@ impl Cover {
         part.bounds().iter().for_each(|(x, y)| self.add(x + b.x, y + b.y, part.get(x, y)));
     }
 
+    /// The inside of the polygon through `points`, where it laps over itself too (`polygon` leaves that out).
+    pub fn polygon_wound(&mut self, points: &[Pt]) {
+        let b = self.near(points, 1.0);
+        if points.len() < 3 || b.is_empty() {
+            return;
+        }
+        let own: Vec<Pt> = points.iter().map(|p| Pt::new(p.x + 0.5 - b.x as f32, p.y + 0.5 - b.y as f32)).collect();
+        let part = Mask::from_polygon_rule(b.w as u32, b.h as u32, &own, true);
+        part.bounds().iter().for_each(|(x, y)| self.add(x + b.x, y + b.y, part.get(x, y)));
+    }
+
     /// The line along `path`, `width` across at its start and `end` at its end, with round ends. Thinner than a pixel,
     /// it grows faint.
     pub fn line(&mut self, path: &[Pt], width: f32, end: f32) {

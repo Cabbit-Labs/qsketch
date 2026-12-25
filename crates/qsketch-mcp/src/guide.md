@@ -58,6 +58,10 @@ qSketch is a painting and pixel-art app. This server holds one document in memor
 
 **A sprite sheet, taken apart.** `open_document` with `cell: [32, 32]` makes each cell a frame.
 
+**Worn metal or enamel.** Paint the flat color on its own layer, then on a layer above: `scatter` with `marks: "scratches"`, `within: "below"`, `colors` of one lighter and one darker than the paint. On another, chips: `scatter` with `toward: "rim"` (or `"edges"` of a `region`), `falloff` about 12, `size: [2, 12]`, and `coats` of a light rim `{"color": "#8d8d72", "shift": [-0.7, -0.7]}`, a primer `{"color": "#4c3324"}` and bare metal `{"color": "#77736c", "scale": 0.6, "shift": [0.4, 0.4]}`. `ragged_edge` with `side: "edges"`, `depth: [0, 5]` rubs the edges bare. Grime: big blobs (`size: [10, 40]`) on a layer at `opacity` 0.4, then `gaussian_blur`.
+
+**Torn and stitched cloth.** `ragged_edge` with `side: "bottom"`, `color: "transparent"`, `depth: [6, 24]`, `threads: 0.15`, and `tears: [[0.3, 80, 22]]` for a rip (name every layer of the cloth in `layers`). Stitches: `scatter` with `marks: "dashes"` and a `path` along the hem; `coats` of a dark one `shift: [1, 1]` and then the thread's color raise them. `angle: 90` crosses the path, as over a patch's rim.
+
 **A texture for a model** (Resin's, say). `open_document` the texture, draw on a layer added above it, and `export` over it with `overwrite: true`. Keep to the places its faces use; `render` with `grid` shows them.
 
 **Many layers at once.** Names with a `*`: `set_layer` `layers: "shadow *"`, `opacity: 0.5`; `transform` `layers: "*"`, `frame: "all"`, `by: [0, -1]`.

@@ -30,8 +30,8 @@ use crate::render::{Backdrop, Sheet, Zoom, MARGIN};
 use crate::session::{count, letter, letter_index, numbers, wholes, Args, Reply, Session, FAR};
 
 mod art;
-#[allow(dead_code)] // (until the tools that use it are in)
 mod cover;
+mod scatter;
 mod stroke;
 
 pub struct Tool {
@@ -2421,6 +2421,18 @@ pub static TOOLS: &[Tool] = &[
             )
         },
         run: art::stamp,
+    },
+    Tool {
+        name: "scatter",
+        about: "Surface detail and wear in one call: many small marks placed from a seed. Chips and stains (\"blobs\"), \"scratches\", stitches or a broken line along a path (\"dashes\"), or copies of a piece of a layer (\"stamps\"). They go anywhere in the region, or gather toward its sides or a shape's rim. \"coats\" draws the same marks again, smaller or shifted: a chip's rim, primer, bare metal. Use it instead of many draw_shape calls.",
+        schema: scatter::scatter_schema,
+        run: scatter::scatter,
+    },
+    Tool {
+        name: "ragged_edge",
+        about: "A strip along an edge whose inner side wanders: paint rubbed off a panel's side, dirt up from a hem, and with color \"transparent\" a torn or frayed edge of cloth, with threads left hanging and deep tears. Along sides of a region, or along a path.",
+        schema: scatter::ragged_edge_schema,
+        run: scatter::ragged_edge,
     },
     Tool {
         name: "draw_text",

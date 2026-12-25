@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 use super::*;
 
+mod scatter;
 mod stroke;
 
 fn ok(s: &mut Session, name: &str, arguments: Value) -> Reply {
