@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use super::*;
 
 mod looks;
+mod model;
 mod scatter;
 mod seamless;
 mod stroke;
@@ -936,5 +937,3 @@ fn a_render_shows_silhouettes_and_the_frames_beside() {
     ok(&mut s, "new_document", json!({"discard": true, "size": [2, 2]}));
     assert!(err(&mut s, "render", json!({"onion": true})).contains("only one"));
 }
-
-mod model;

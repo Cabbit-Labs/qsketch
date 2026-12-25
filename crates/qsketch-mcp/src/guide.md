@@ -91,4 +91,4 @@ qSketch is a painting and pixel-art app. This server holds one document in memor
 - `export`: `.png`, `.jpg`, `.webp`, `.bmp`, `.tga`, `.tiff`, `.gif`, `.apng`; a sheet, frames, a tileset; a palette as `.gpl`, `.hex`, `.pal`, `.act` or `.aco`. `scale` enlarges by whole pixels.
 - A file this session did not open or write, or that something else has changed since, is not written over unless `overwrite` is true.
 - If a person has the same `.qsk` open in the app, their window does not follow what is saved here: they open it again to see it.
-- Not here: brushes, smudging and other hand work, text in a computer's fonts (`draw_text` has pixel fonts), layer masks and effects (files that have them keep them), and skeletons. Those are the app's.
+- Not here: text in a computer's fonts (`draw_text` has pixel fonts), slices, tilemaps and skeletons (files that have them keep them), and drawing in the app's open window: this server's document is its own.
