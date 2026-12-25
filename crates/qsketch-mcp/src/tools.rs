@@ -27,9 +27,11 @@ use serde_json::{json, Value};
 
 use crate::filters::{self, Chosen};
 use crate::render::{Backdrop, Sheet, Zoom, MARGIN};
-use crate::session::{count, letter, letter_index, wholes, Args, Reply, Session};
+use crate::session::{count, letter, letter_index, numbers, wholes, Args, Reply, Session, FAR};
 
 mod art;
+#[allow(dead_code)] // (until the tools that use it are in)
+mod cover;
 
 pub struct Tool {
     pub name: &'static str,

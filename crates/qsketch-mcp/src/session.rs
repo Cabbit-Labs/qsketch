@@ -488,7 +488,7 @@ pub fn numbers(v: &Value) -> Option<Vec<f64>> {
 }
 
 /// The furthest a coordinate may lie from the canvas's corner: past it a line would take forever to walk.
-const FAR: f64 = 100_000.0;
+pub const FAR: f64 = 100_000.0;
 
 /// `v` as `N` whole numbers.
 pub fn wholes<const N: usize>(v: &Value) -> Option<[i32; N]> {
