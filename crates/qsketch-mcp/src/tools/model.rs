@@ -45,7 +45,7 @@ struct ModelPart {
 const FILE_MOST: u64 = 256 << 20;
 const TRIANGLES_MOST: u64 = 1_000_000;
 const VERTICES_MOST: u64 = 2_000_000;
-const NODES_MOST: usize = 100_000;
+const NODES_MOST: usize = 20_000;
 const PRIMITIVES_MOST: usize = 100_000;
 const KEYS_MOST: u64 = 5_000_000;
 

@@ -2746,7 +2746,7 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "batch",
-        about: "Runs many calls as one step, all or none: when one fails, the document stays as it was. End it with a render. Not for new_document, open_document, save_document, export or history.",
+        about: "Runs many calls as one step, all or none: when one fails, the document stays as it was. End it with a render. Not for new_document, open_document, model, save_document, export or history.",
         schema: || {
             schema(
                 json!({
