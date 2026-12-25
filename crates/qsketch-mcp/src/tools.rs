@@ -32,6 +32,7 @@ use crate::session::{count, letter, letter_index, numbers, wholes, Args, Reply, 
 mod art;
 mod cover;
 mod scatter;
+mod seamless;
 mod stroke;
 
 pub struct Tool {
@@ -1745,6 +1746,27 @@ fn canvas(s: &mut Session, a: &Args) -> Result<Reply> {
     Ok(Reply::edit(format!("Canvas: {}", action.replace('_', " ")), text))
 }
 
+/// Runs `chosen` on layer `i`; answers whether an outline was cut short by the canvas's edge.
+fn run_filter(d: &mut DocState, i: usize, chosen: &Chosen) -> bool {
+    match chosen {
+        Chosen::Core(f) => {
+            qsketch_core::filter::apply_filter(d, i, f);
+        }
+        Chosen::PixelOutline { color, corners, inside, selective } => {
+            let m = filters::outline_mask(&d.layers[i].raster, *corners, *inside);
+            let edge = d.layers[i].raster.bounds().unwrap_or(IRect::EMPTY);
+            let cut = !inside && !edge.is_empty() && edge.expand(1).intersect(&d.rect()) != edge.expand(1);
+            if *selective {
+                art::outline_softly(d, i, &m, *color);
+            } else {
+                put(d, i, &m, *color);
+            }
+            return cut;
+        }
+    }
+    false
+}
+
 fn apply_filter(s: &mut Session, a: &Args) -> Result<Reply> {
     let id = a.str("filter")?.unwrap_or("").to_lowercase();
     let empty = serde_json::Map::new();
@@ -1753,23 +1775,16 @@ fn apply_filter(s: &mut Session, a: &Args) -> Result<Reply> {
         Some(v) => v.as_object().ok_or_else(|| anyhow!("\"settings\" is {{\"name\": value, ...}}, not {v}"))?,
     };
     let chosen = filters::choose(s, &id, settings)?;
+    let pad = if a.on("wrap")? { Some(seamless::reach(&id, &chosen)?) } else { None };
     let (layers, frames) = (paintable_layers(s, a)?, frames_arg(s, a)?);
     let mut cut = false;
     let done = s.each_cel(&layers, &frames, |d, i| {
-        match &chosen {
-            Chosen::Core(f) => {
-                qsketch_core::filter::apply_filter(d, i, f);
+        match pad {
+            // (nothing is cut at an edge the line goes round)
+            Some(pad) => {
+                seamless::wrapped(d, i, pad, |big| run_filter(big, 0, &chosen));
             }
-            Chosen::PixelOutline { color, corners, inside, selective } => {
-                let m = filters::outline_mask(&d.layers[i].raster, *corners, *inside);
-                let edge = d.layers[i].raster.bounds().unwrap_or(IRect::EMPTY);
-                cut |= !inside && !edge.is_empty() && edge.expand(1).intersect(&d.rect()) != edge.expand(1);
-                if *selective {
-                    art::outline_softly(d, i, &m, *color);
-                } else {
-                    put(d, i, &m, *color);
-                }
-            }
+            None => cut |= run_filter(d, i, &chosen),
         }
         Ok(())
     })?;
@@ -2560,12 +2575,13 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "apply_filter",
-        about: "Runs a filter on layers (the selected pixels, when some are): pixel_outline, replace_color, palettize (snap to the palette, with dither), hue_saturation, brightness_contrast, gradient_map, gaussian_blur, add_noise, offset (for seamless tiles) and some fifty more. guide with topic \"filters\" lists each with its settings.",
+        about: "Runs a filter on layers (the selected pixels, when some are): pixel_outline, replace_color, palettize (snap to the palette, with dither), hue_saturation, brightness_contrast, gradient_map, gaussian_blur, add_noise, offset and some fifty more; \"wrap\": true keeps a seamless texture seamless. guide with topic \"filters\" lists each with its settings.",
         schema: || {
             schema(
                 json!({
                     "filter": choice("Which.", &filters::ids()),
                     "settings": {"description": "Its settings, as {\"color\": \"#000000\"}; those left out stay as the guide shows them.", "type": "object"},
+                    "wrap": yes("Seamless textures: the filter sees the canvas going on past each edge with the opposite side, so a picture that tiles still tiles. For blurs, sharpening, median, emboss and other filters that mix neighbors."),
                     "layers": layers_prop("Which"),
                     "frame": frame_prop("Which frames"),
                 }),

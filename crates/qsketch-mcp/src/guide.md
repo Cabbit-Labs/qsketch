@@ -42,7 +42,7 @@ qSketch is a painting and pixel-art app. This server holds one document in memor
 
 **A ramp.** `set_palette` with `ramp: ["#3a1f2b", "#ffcd75", 5]` adds even steps. Shift the hue a little along it (shadows toward blue or purple, lights toward yellow): it looks better than one color made darker.
 
-**A seamless tile.** Draw it, `apply_filter` `offset` with `dx` and `dy` half its size (it wraps round), mend the seam now in the middle, and look with `render` `tiled: true`.
+**A seamless tile.** Draw it, `apply_filter` `offset` with `dx` and `dy` half its size (it wraps round), mend the seam now in the middle, and look with `render` `tiled: true`. Filters read the canvas's edge pixels on past the edge, so a blur, sharpen, median or emboss puts a seam back into a tiling picture: give them `wrap: true`, and they see the opposite side there instead. With a selection, `wrap` still changes only the selected pixels and mixes in what is round them, across the edge too.
 
 **A tileset.** Draw the tiles on a grid (`render` with `grid: 16`), then `export` with `kind: "tileset"` and `cell: [16, 16]`: repeats, flipped ones too, are left out, and the `.csv` and `.json` say which tile goes where.
 
