@@ -24,6 +24,9 @@ use crate::tip::{Rng, TipImage};
 
 /// Name of the analytic round tip (the default when `tip` is empty).
 pub const ROUND_TIP: &str = "Round";
+/// Name of the built-in square tip. With anti-aliasing off it is drawn exactly
+/// (see [`BrushSettings::is_pixel_square`]) instead of sampled from its image.
+pub const SQUARE_TIP: &str = "Square";
 
 /// What drives the dab angle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -448,6 +451,18 @@ impl BrushSettings {
         self.tip.is_empty() || self.tip == ROUND_TIP
     }
 
+    /// True for the hard-edged square: an N px one marks exactly N × N pixels.
+    /// Its image stops short of the tile's edge, so sampling it would not.
+    pub fn is_pixel_square(&self) -> bool {
+        !self.antialias && self.tip == SQUARE_TIP
+    }
+
+    /// Hard round and square tips step along the pixel grid rather than by
+    /// spacing, so their lines are thin and even.
+    pub fn walks_pixels(&self) -> bool {
+        !self.antialias && (self.is_round() || self.is_pixel_square())
+    }
+
     /// Radius of one dab at `pressure`, in document pixels.
     pub fn dab_radius(&self, pressure: f32) -> f32 {
         let scale = if self.pressure_size { self.min_size + (1.0 - self.min_size) * pressure } else { 1.0 };
@@ -462,12 +477,12 @@ impl BrushSettings {
     /// `None` when there is no such set to show: a sampled tip, or randomized
     /// placement / shape, where the dab lands somewhere this cannot predict.
     /// The pixels a straight stroke from `a` to `b` would put ink on, for a
-    /// hard round tip: the same grid walk `StrokeEngine::extend` takes, one
+    /// hard round or square tip: the same grid walk `StrokeEngine::extend` takes, one
     /// dab footprint per step, so a Shift+click preview outlines exactly the
     /// line that will be drawn. `None` when the tip is anti-aliased, soft or
     /// jittered — then there is no crisp pixel set to promise.
     pub fn line_spans(&self, a: Pt, b: Pt, pressure: f32) -> Option<Spans> {
-        if self.antialias || !self.is_round() {
+        if !self.walks_pixels() {
             return None;
         }
         let r = self.dab_radius(pressure);
@@ -484,7 +499,7 @@ impl BrushSettings {
             let t = if n == 0 { 0.0 } else { k as f32 / n as f32 };
             let p = Pt::new(p0.x + (dx * t).round(), p0.y + (dy * t).round());
             let d = self.dab_spans(p, pressure)?;
-            // Merge row runs: a disc swept along a segment covers one
+            // Merge row runs: a disc (or square) swept along a segment covers one
             // contiguous run per row, so min/max per row is exact.
             if rows.is_empty() {
                 y0 = d.y0;
@@ -569,20 +584,21 @@ impl BrushSettings {
         pressure: f32,
     ) -> Option<DabCoverage> {
         let disc = matches!(mode, PaintMode::Smudge | PaintMode::Blur);
-        let tip = if disc || self.is_round() { None } else { Some(tip?) };
+        let square = !disc && self.is_pixel_square();
+        let tip = if disc || square || self.is_round() { None } else { Some(tip?) };
         let r = self.dab_radius(pressure);
         // A hard-edged dab lands on whole pixels, though not under Smudge or Blur.
         let center = if self.antialias || disc { center } else { pixel_snap(center, r) };
         let alpha = (if self.pressure_opacity { self.flow * pressure } else { self.flow }) * self.opacity;
+        // The user angle is counter-clockwise on screen; raster y points down.
+        let (sin, cos) = if disc { (0.0, 1.0) } else { (-self.angle.to_radians()).sin_cos() };
         // Same bounds the rasterizer walks: rotating an r × r·roundness
         // ellipse keeps it inside r, and the anti-aliased rim adds a pixel.
-        let bounds =
-            IRect::from_f32_bounds(center.x - r - 1.0, center.y - r - 1.0, center.x + r + 1.0, center.y + r + 1.0);
+        let reach = dab_reach(r, square, sin, cos);
+        let bounds = IRect::from_f32_bounds(center.x - reach, center.y - reach, center.x + reach, center.y + reach);
         if bounds.is_empty() {
             return None;
         }
-        // The user angle is counter-clockwise on screen; raster y points down.
-        let (sin, cos) = if disc { (0.0, 1.0) } else { (-self.angle.to_radians()).sin_cos() };
         let (fx, fy) = if disc {
             (1.0, 1.0)
         } else {
@@ -601,6 +617,7 @@ impl BrushSettings {
                 let lx = (px * cos + py * sin) * fx;
                 let ly = (-px * sin + py * cos) * inv_round * fy;
                 let fall = match tip {
+                    None if square => square_mark(lx, ly, r),
                     None => falloff((lx * lx + ly * ly).sqrt(), r, self.hardness, self.antialias, self.edge_feather),
                     Some(t) => {
                         let v = t.sample_tip_lod(lx / r, ly / r, lod);
@@ -883,7 +900,7 @@ impl StrokeEngine {
     }
 
     fn pixel_perfect(&self) -> bool {
-        self.settings.pixel_perfect && !self.settings.antialias && self.settings.is_round()
+        self.settings.pixel_perfect && self.settings.walks_pixels()
     }
 
     /// Pixel-perfect chain step: stamp the pending point unless `p` shows it
@@ -1013,11 +1030,11 @@ impl StrokeEngine {
             return dirty;
         }
         self.direction = (pos.y - last.pos.y).atan2(pos.x - last.pos.x);
-        // A hard round tip walks the pixel grid one step at a time, so a
+        // A hard round or square tip walks the pixel grid one step at a time, so a
         // diagonal is a thin 8-connected line rather than a staircase of
         // doubled corners; sub-pixel spacing would only re-stamp the same
         // pixels.
-        if !self.settings.antialias && self.settings.is_round() {
+        if self.settings.walks_pixels() {
             let p0 = pixel_snap(last.pos, self.radius_for(last.pressure));
             let p1 = pixel_snap(pos, self.radius_for(pressure));
             let (dx, dy) = (p1.x - p0.x, p1.y - p0.y);
@@ -1402,10 +1419,12 @@ impl StrokeEngine {
         // the pointer's sub-pixel position, the same tip would threshold to a
         // slightly different shape with every dab.
         let center = if !self.settings.antialias { pixel_snap(center, r) } else { center };
+        let square = self.settings.is_pixel_square();
+        let (sin, cos) = shape.angle.sin_cos();
         // Bounding radius: rotation of an r × r·roundness ellipse stays within r.
-        let rect =
-            IRect::from_f32_bounds(center.x - r - 1.0, center.y - r - 1.0, center.x + r + 1.0, center.y + r + 1.0)
-                .intersect(&raster.rect());
+        let reach = dab_reach(r, square, sin, cos);
+        let rect = IRect::from_f32_bounds(center.x - reach, center.y - reach, center.x + reach, center.y + reach)
+            .intersect(&raster.rect());
         if rect.is_empty() {
             return IRect::EMPTY;
         }
@@ -1413,11 +1432,10 @@ impl StrokeEngine {
         let hardness = s.hardness;
         let feather = s.edge_feather;
         let aa = s.antialias;
-        let (sin, cos) = shape.angle.sin_cos();
         let fx = if s.flip_x { -1.0 } else { 1.0 };
         let fy = if s.flip_y { -1.0 } else { 1.0 };
         let inv_round = 1.0 / shape.roundness;
-        let tip = if s.is_round() { None } else { self.tip.clone() };
+        let tip = if s.is_round() || square { None } else { self.tip.clone() };
         // A small dab reads a prefiltered copy of a big tip, so its grain
         // averages out instead of aliasing; hard-edged dabs keep the crisp one.
         let tip_lod = match &tip {
@@ -1474,6 +1492,7 @@ impl StrokeEngine {
                     let lx = (px * cos + py * sin) * fx;
                     let ly = (-px * sin + py * cos) * inv_round * fy;
                     let mut fall = match &tip {
+                        None if square => square_mark(lx, ly, r),
                         None => {
                             let dist = (lx * lx + ly * ly).sqrt();
                             falloff(dist, r, hardness, aa, feather)
@@ -1697,6 +1716,24 @@ pub fn pixel_snap(center: Pt, r: f32) -> Pt {
     let odd = (2.0 * r).round() as i64 % 2 == 1;
     let snap = |v: f32| if odd { v.floor() + 0.5 } else { v.round() };
     Pt::new(snap(center.x), snap(center.y))
+}
+
+/// Half the width of the pixels a dab of radius `r` can touch, rim included.
+/// Only the square's corners stick out past `r`, by how far it is turned.
+#[inline]
+fn dab_reach(r: f32, square: bool, sin: f32, cos: f32) -> f32 {
+    r * if square { sin.abs() + cos.abs() } else { 1.0 } + 1.0
+}
+
+/// The hard square tip of half-width `r`: whether tip-space point `(lx, ly)`
+/// is in it, as full or no coverage.
+#[inline]
+fn square_mark(lx: f32, ly: f32, r: f32) -> f32 {
+    if lx.abs().max(ly.abs()) < r {
+        1.0
+    } else {
+        0.0
+    }
 }
 
 /// Dab intensity at `dist` from the center for radius `r`.
@@ -1995,6 +2032,37 @@ mod tests {
         // Even sizes land on the corner: a 2 px pencil is a 2×2 square.
         let s = BrushSettings { size: 2.0, antialias: false, pressure_size: false, ..Default::default() };
         assert_eq!(s.dab_spans(Pt::new(50.3, 50.7), 1.0).unwrap().bounds(), IRect::new(49, 50, 2, 2));
+    }
+
+    /// A hard square tip N px wide marks exactly N × N pixels wherever the
+    /// pointer is inside a pixel, and the cursor's preview names the same ones.
+    #[test]
+    fn pixel_square_is_exactly_its_size() {
+        let l = layer();
+        for size in 1..=17u32 {
+            for (ox, oy) in [(0.0, 0.0), (0.999, 0.001), (0.5, 0.49), (0.25, 0.75)] {
+                let mut s =
+                    BrushSettings { size: size as f32, tip: SQUARE_TIP.into(), ..BrushSettings::preset("Pixel") };
+                s.clamp();
+                let at = Pt::new(50.0 + ox, 50.0 + oy);
+                let spans = s.dab_spans(at, 1.0).unwrap();
+                let b = spans.bounds();
+                assert_eq!((b.w, b.h), (size as i32, size as i32), "preview of {size} at {ox},{oy}");
+                let mut raster = l.raster.clone();
+                let mut e = StrokeEngine::new(s, PaintMode::Paint, Rgba8::BLACK, &l, None);
+                e.extend(&mut raster, StrokeSample { pos: at, pressure: 1.0 });
+                e.finish(&mut raster);
+                assert_eq!(raster.bounds(), Some(b), "paint of {size} at {ox},{oy}");
+                for y in b.y..b.bottom() {
+                    for x in b.x..b.right() {
+                        assert_eq!(raster.get_pixel(x, y).a, 255, "{size}: hole at {x},{y}");
+                    }
+                }
+            }
+        }
+        // Turned 45°, its corners are not cut off.
+        let s = BrushSettings { size: 20.0, angle: 45.0, tip: SQUARE_TIP.into(), ..BrushSettings::preset("Pixel") };
+        assert!(s.dab_spans(Pt::new(50.0, 50.0), 1.0).unwrap().bounds().w >= 27);
     }
 
     /// A hard 1 px stroke along a diagonal is a thin line: one pixel per
