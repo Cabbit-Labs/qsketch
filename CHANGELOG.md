@@ -2,7 +2,7 @@
 
 All notable changes to qSketch are documented in this file.
 
-## Unreleased
+## 0.78.0 — 2026-12-25
 
 - **Pixel Eraser** (`Shift+E`), a tool of its own beside the Eraser: hard-edged, with a square and a round tip one click apart in the options
   bar, and its own size and settings.
